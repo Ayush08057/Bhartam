@@ -1,8 +1,9 @@
 
 import { useEffect, useState } from "react";
 import { db, auth } from "../firebase";
-import { collection, query, where, getDocs, doc, getDoc, setDoc } from "firebase/firestore";
-import { signInWithEmailAndPassword, signInAnonymously, createUserWithEmailAndPassword } from "firebase/auth";
+import { collection, query, where, getDocs } from "firebase/firestore";
+import { signInWithEmailAndPassword, signInAnonymously, signOut } from "firebase/auth";
+import { adminProfile, portalSession } from "../utils/portalSession";
 import { mockUsers } from "../utils/fallbackData";
 
 export default function SignIn({ onSwitch, onLoginSuccess }) {
@@ -20,9 +21,6 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
-  const BYPASS_PHONE = "9898989898";
-  const MASTER_ADMIN_EMAIL = (import.meta.env?.VITE_ADMIN_EMAIL || "bhartam123@gmail.com").toLowerCase().trim();
-  const MASTER_ADMIN_PASSWORD = import.meta.env?.VITE_ADMIN_PASSWORD || "bhartam123";
 
   // SMS API CONFIG
   const SMS_CONFIG = {
@@ -214,110 +212,18 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
             industry: matchedCompany.industry,
             companyData: matchedCompany
           };
-          alert(`Welcome ${matchedCompany.name}! Recruiter Portal Login Successful.`);
-          setIsLoading(false);
-          if (onLoginSuccess) {
-            onLoginSuccess(companyUser);
-          }
+          await signOut(auth);
+          onLoginSuccess?.(companyUser);
           return;
         }
 
-        const isMaster = (inputEmail === MASTER_ADMIN_EMAIL || inputEmail === "bhartam123@gmail.com" || inputEmail === "bharatam@gmail.com") && (inputPassword === MASTER_ADMIN_PASSWORD || inputPassword === "bhartam123");
-
-        let userId = null;
-        let authSuccess = false;
-
-        // 1. Try Firebase Auth sign in
-        try {
-          const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
-          userId = userCredential.user.uid;
-          authSuccess = true;
-        } catch (authError) {
-          console.warn("Direct Firebase Auth sign-in failed:", authError.code);
-          // If this is master admin credentials or user not found, try creating the account in Firebase Auth
-          if (isMaster || authError.code === 'auth/user-not-found' || authError.code === 'auth/invalid-credential') {
-            try {
-              const newCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
-              userId = newCredential.user.uid;
-              authSuccess = true;
-              console.log("Master Admin user created in Firebase Auth:", userId);
-            } catch (createErr) {
-              console.warn("Could not create user in Auth:", createErr.code);
-              // If it's master credentials, ensure anonymous auth so Firestore security rules pass
-              if (isMaster) {
-                try {
-                  const anonCred = await signInAnonymously(auth);
-                  userId = anonCred.user.uid;
-                  authSuccess = true;
-                } catch (anonErr) {
-                  console.warn("Anonymous fallback auth:", anonErr);
-                }
-              }
-            }
-          }
-        }
-
-        // 2. If it's master admin credentials, allow login even if Auth service is offline/network restricted
-        if (!authSuccess && isMaster) {
-          userId = "superadmin-bhartam123";
-          authSuccess = true;
-        }
-
-        if (!authSuccess) {
-          alert("Failed to authenticate admin: Invalid email or password");
-          setIsLoading(false);
-          return;
-        }
-
-        // 3. Prepare admin profile
-        const isSuperAdmin = isMaster || inputEmail === "bhartam123@gmail.com" || inputEmail === "bharatam@gmail.com";
-        const adminData = {
-          uid: userId,
-          fullName: "Super Admin",
-          name: "Super Admin",
-          role: "superadmin",
-          isSuperAdmin: true,
-          email: email.trim(),
-          isBlocked: false,
-          updatedAt: new Date()
-        };
-
-        // 4. Save/Merge to Firestore bharatam_users so rules and other queries find the user
-        try {
-          const userDocRef = doc(db, "bharatam_users", userId);
-          await setDoc(userDocRef, adminData, { merge: true });
-        } catch (dbErr) {
-          console.warn("Firestore sync warning for admin doc:", dbErr);
-        }
-
-        alert("Admin Login Successful");
-        setIsLoading(false);
-        if (onLoginSuccess) {
-          onLoginSuccess(adminData);
-        }
-        return;
-      } catch (error) {
-        console.error("Admin login error:", error);
-
-        // Final safety net for master credentials
-        const inputEmail = (email || "").trim().toLowerCase();
-        if ((inputEmail === "bhartam123@gmail.com" || inputEmail === MASTER_ADMIN_EMAIL) && (password === "bhartam123" || password === MASTER_ADMIN_PASSWORD)) {
-          const fallbackAdmin = {
-            uid: "superadmin-bhartam123",
-            fullName: "Super Admin",
-            role: "superadmin",
-            isSuperAdmin: true,
-            email: email.trim()
-          };
-          alert("Admin Login Successful");
-          setIsLoading(false);
-          if (onLoginSuccess) {
-            onLoginSuccess(fallbackAdmin);
-          }
-          return;
-        }
-
-        alert("Failed to authenticate admin: " + error.message);
+        await signInWithEmailAndPassword(auth, inputEmail, password);
+        const admin = await adminProfile(auth, db);
+        onLoginSuccess?.(admin);
+      } catch {
+        await signOut(auth).catch(() => console.warn('Sign-out failed'));
+        alert("Unable to sign in. Check your credentials and assigned portal access.");
+      } finally {
         setIsLoading(false);
       }
       return;
@@ -332,40 +238,6 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
 
           setIsLoading(false);
 
-          return;
-        }
-
-        // BYPASS NUMBER
-        if (phoneNumber === BYPASS_PHONE) {
-          setTempUser({
-            fullName: "Test Trainer",
-            role: "trainer",
-            phoneNumber: BYPASS_PHONE,
-          });
-          setGeneratedOtp("123456");
-          setShowOtp(true);
-          setTimer(60);
-          setCanResend(false);
-          alert("Test OTP is 123456");
-          setIsLoading(false);
-          return;
-        }
-
-        // ADMIN BYPASS NUMBER
-        if (phoneNumber === "9999999999") {
-          setTempUser({
-            fullName: "Super Admin",
-            role: "superadmin",
-            isSuperAdmin: true,
-            email: "bhartam123@gmail.com",
-            phoneNumber: "9999999999",
-          });
-          setGeneratedOtp("123456");
-          setShowOtp(true);
-          setTimer(60);
-          setCanResend(false);
-          alert("Admin Test OTP is 123456");
-          setIsLoading(false);
           return;
         }
 
@@ -408,6 +280,11 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
           }
         }
 
+        if (portalSession(userData)?.page !== 'staff_portal') {
+          alert("This account cannot use phone login. Please contact your administrator.");
+          setIsLoading(false);
+          return;
+        }
         setTempUser(userData);
 
         // SEND OTP

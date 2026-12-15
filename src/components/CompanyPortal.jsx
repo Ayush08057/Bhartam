@@ -46,21 +46,7 @@ import {
 } from 'lucide-react';
 
 export default function CompanyPortal({ user, onLogout, onBack }) {
-  const handleBack = () => {
-    if (onBack) {
-      onBack();
-      return;
-    }
-    const adminUser = {
-      uid: "superadmin-bhartam123",
-      fullName: "Super Admin",
-      role: "superadmin",
-      isSuperAdmin: true,
-      email: "bhartam123@gmail.com"
-    };
-    sessionStorage.setItem('eLearningUser', JSON.stringify(adminUser));
-    window.location.reload();
-  };
+  const handleBack = onBack || onLogout;
 
   // Helper for generating stylized monogram initials (e.g., TechNova Solutions -> TN)
   const getInitials = (name) => {
@@ -727,10 +713,10 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
             <button
               onClick={handleBack}
               className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 active:scale-95 text-orange-600 font-bold text-xs transition-all cursor-pointer border border-orange-200 shadow-2xs group shrink-0"
-              title="Return to Super Admin Dashboard"
+              title={onBack ? 'Return to Super Admin Dashboard' : 'Return to sign in'}
             >
               <ArrowLeft className="w-4 h-4 text-orange-600 group-hover:-translate-x-0.5 transition-transform stroke-[2.5]" />
-              <span className="hidden sm:inline">Back to Admin</span>
+              <span className="hidden sm:inline">{onBack ? 'Back to Admin' : 'Back to login'}</span>
               <span className="sm:hidden">Back</span>
             </button>
 

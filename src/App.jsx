@@ -7,68 +7,70 @@ import CompanyPortal from './components/CompanyPortal.jsx';
 import StudentChatbot from './components/StudentChatbot.jsx';
 import { motion, AnimatePresence } from 'framer-motion';
 
-function App() {
-  const [page, setPage] = useState('signin');
-  const [user, setUser] = useState(null);
+import { auth, db } from './firebase';
+import { portalSession, saveSession, restoreSession, endSession, adminProfile } from './utils/portalSession';
 
-  // Load persisted user on initial mount for current session
+function App() {
+  const [page, setPage] = useState('loading');
+  const [user, setUser] = useState(null);
+  const [previewOwner, setPreviewOwner] = useState(null);
+
   useEffect(() => {
-    const storedUser = sessionStorage.getItem('eLearningUser');
-    if (storedUser) {
-      const parsedUser = JSON.parse(storedUser);
-      setUser(parsedUser);
-      // Determine page based on role
-      const role = (parsedUser?.role || '').toString().toLowerCase();
-      if (role === 'trainer') {
-        setPage('staff_portal');
-      } else if (role === 'admin' || role === 'superadmin') {
-        setPage('admin_dashboard');
-      } else if (role === 'company' || role === 'recruiter') {
-        setPage('company_portal');
+    let active = true;
+    restoreSession(auth, db).then(session => {
+      if (!active) return;
+      if (session) {
+        setUser(session.user);
+        saveSession(session.user);
       } else {
-        setPage('staff_portal');
+        sessionStorage.removeItem('eLearningUser');
       }
-    }
+      setPage(session?.page ?? 'signin');
+    });
+    return () => { active = false; };
   }, []);
 
-  const handleLoginSuccess = (userData) => {
-    setUser(userData);
-    // Persist user data for session continuity only in the current tab
-    sessionStorage.setItem('eLearningUser', JSON.stringify(userData));
-    const normalizedRole = (userData?.role || '').toString().toLowerCase().trim();
+  const handleLoginSuccess = profile => {
+    const session = portalSession(profile);
+    if (!session) {
+      alert('This account cannot open a portal. Contact your administrator.');
+      return;
+    }
+    saveSession(session.user);
+    setUser(session.user);
+    setPage(session.page);
+  };
 
-    if (normalizedRole === 'trainer') {
-      setPage('staff_portal');
-    } else if (normalizedRole === 'admin' || normalizedRole === 'superadmin') {
-      setPage('admin_dashboard');
-    } else if (normalizedRole === 'company' || normalizedRole === 'recruiter') {
-      setPage('company_portal');
-    } else {
-      // Default to trainer dashboard when student role is removed
-      setPage('staff_portal');
+  const handleLogout = async () => {
+    setPreviewOwner(null);
+    setUser(null);
+    setPage('loading');
+    try {
+      await endSession(auth);
+    } catch {
+      alert('Unable to complete sign-out. Close this tab before using another account.');
+    } finally {
+      setPage('signin');
     }
   };
 
-  const handleLogout = () => {
-    setUser(null);
-    setPage('signin');
-    // Clear session user
-    sessionStorage.removeItem('eLearningUser');
-    localStorage.removeItem('eLearningUser'); // Ensure it's cleared from localStorage too just in case
+  const previewCompany = company => {
+    const preview = portalSession(company);
+    if (page !== 'admin_dashboard' || preview?.page !== 'company_portal') return;
+    setPreviewOwner(user.uid);
+    setUser(preview.user);
+    setPage(preview.page);
   };
 
-  const handleBackFromCompany = () => {
-    // Return to Super Admin Dashboard
-    const adminUser = {
-      uid: "superadmin-bhartam123",
-      fullName: "Super Admin",
-      role: "superadmin",
-      isSuperAdmin: true,
-      email: "bhartam123@gmail.com"
-    };
-    setUser(adminUser);
-    sessionStorage.setItem('eLearningUser', JSON.stringify(adminUser));
-    setPage('admin_dashboard');
+  const returnToAdmin = async () => {
+    try {
+      const admin = await adminProfile(auth, db);
+      if (admin.uid !== previewOwner) throw new Error('Session changed');
+      setPreviewOwner(null);
+      handleLoginSuccess(admin);
+    } catch {
+      await handleLogout();
+    }
   };
 
   return (
@@ -88,9 +90,9 @@ function App() {
           ) : page === 'staff_portal' ? (
             <StaffPortal user={user} onLogout={handleLogout} />
           ) : page === 'admin_dashboard' ? (
-            <SuperAdminDashboard user={user} onLogout={handleLogout} />
+            <SuperAdminDashboard onPreviewCompany={previewCompany} user={user} onLogout={handleLogout} />
           ) : page === 'company_portal' ? (
-            <CompanyPortal user={user} onLogout={handleLogout} onBack={handleBackFromCompany} />
+            <CompanyPortal user={user} onLogout={handleLogout} onBack={previewOwner ? returnToAdmin : undefined} />
           ) : null}
         </motion.div>
       </AnimatePresence>

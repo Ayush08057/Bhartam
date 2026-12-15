@@ -92,7 +92,7 @@ import { createBackup, restoreBackup } from '../utils/backupRestore';
 import { weeklySeries, webinarAttendees, capacityLabel } from '../utils/displayData';
 import { courseUpdates } from '../utils/collectionReads';
 
-export default function SuperAdminDashboard({ user, onLogout }) {
+export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }) {
   const [activeTab, setActiveTab] = useState('overview');
   const [approvalTab, setApprovalTab] = useState('all'); // all, pending, approved_courses
   const [peopleTab, setPeopleTab] = useState('students'); // 'all' | 'students' | 'trainers'
@@ -4362,9 +4362,7 @@ export default function SuperAdminDashboard({ user, onLogout }) {
       industry: company.industry,
       companyData: company
     };
-    sessionStorage.setItem('eLearningUser', JSON.stringify(companyUser));
-    alert(`Switching to Recruiter Portal as ${company.name}...`);
-    window.location.reload();
+    onPreviewCompany(companyUser);
   };
 
   const handleAdminUploadMedia = async () => {
