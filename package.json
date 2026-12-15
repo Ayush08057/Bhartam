@@ -4,6 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "test": "node --test tests/collectionReads.test.js tests/startup.test.js",
+    "test:firebase": "firebase emulators:exec --config firebase.test.json --project demo-bharatam --only auth,firestore \"node --test tests/firebase.emulator.test.js\"",
+    "test:baseline": "npm test && npm run test:firebase",
     "dev:client": "vite",
     "dev:server": "npm start --prefix server",
     "dev": "concurrently \"npm run dev:client\" \"npm run dev:server\"",
