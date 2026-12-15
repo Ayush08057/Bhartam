@@ -4,78 +4,18 @@ import {
   User,
 } from "lucide-react";
 
-import { db, auth } from "../firebase";
-import { doc, setDoc, collection, query, where, getDocs } from "firebase/firestore";
-import { createUserWithEmailAndPassword } from "firebase/auth";
+import PhoneCode from './PhoneCode';
+import { useTrainerPhone } from './useTrainerPhone';
 
-export default function CreateAccount({ onSwitch }) {
+export default function CreateAccount({ onSwitch, onLoginSuccess }) {
   const [fullName, setFullName] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
-  const role = "trainer";
+  const phone = useTrainerPhone(phoneNumber, onLoginSuccess, fullName);
+  const { busy: isLoading, showOtp } = phone;
 
-  const handleSignup = async (e) => {
-    e.preventDefault();
-    setIsLoading(true);
-    
-    try {
-      // 1. Create User in Firebase Authentication
-      const dummyEmail = `${phoneNumber}@bharatam.com`;
-      const dummyPassword = "defaultPassword123";
-      
-      const userCredential = await createUserWithEmailAndPassword(auth, dummyEmail, dummyPassword);
-      const userId = userCredential.user.uid;
-
-      // 2. Save details to Firestore (Using the rules you shared)
-      await setDoc(doc(db, "bharatam_users", userId), {
-        uid: userId,
-        fullName,
-        name: fullName,
-        phoneNumber,
-        role,
-        isBlocked: false,
-        preferredLanguage: "en",
-        profileImageUrl: "",
-        createdAt: new Date()
-      });
-
-      console.log("Registration successful in Auth and Firestore");
-      setIsLoading(false);
-      onSwitch && onSwitch('signin');
-    } catch (error) {
-      console.error("Signup Error:", error);
-      setIsLoading(false);
-      if (error.code === 'auth/email-already-in-use') {
-        try {
-          const q = query(collection(db, "bharatam_users"), where("phoneNumber", "==", phoneNumber));
-          const querySnapshot = await getDocs(q);
-          if (querySnapshot.empty) {
-            // Sync mismatch recovery
-            const recoveredId = `recovered-${phoneNumber}`;
-            await setDoc(doc(db, "bharatam_users", recoveredId), {
-              uid: recoveredId,
-              fullName,
-              name: fullName,
-              phoneNumber,
-              role,
-              isBlocked: false,
-              preferredLanguage: "en",
-              profileImageUrl: "",
-              createdAt: new Date()
-            });
-            alert("Registration completed successfully! You can now sign in.");
-            onSwitch && onSwitch('signin');
-            return;
-          }
-        } catch (dbErr) {
-          console.error("Failed to sync database record:", dbErr);
-        }
-        alert("This phone number is already registered. Please Sign In.");
-        onSwitch && onSwitch('signin');
-      } else {
-        alert("Registration failed: " + error.message);
-      }
-    }
+  const handleSignup = event => {
+    event.preventDefault();
+    phone.submitPhone();
   };
 
   return (
@@ -84,6 +24,7 @@ export default function CreateAccount({ onSwitch }) {
       <div className="w-full max-w-md">
         {/* Back Button */}
         <button 
+          disabled={isLoading}
           onClick={() => onSwitch && onSwitch('signin')}
           className="mb-4 p-2 hover:bg-gray-200 rounded-full transition-colors inline-block"
         >
@@ -95,12 +36,14 @@ export default function CreateAccount({ onSwitch }) {
           <div className="w-16 h-16 rounded-full bg-gradient-to-br from-orange-500 to-orange-400 flex items-center justify-center shadow-lg mb-3">
             <span className="text-2xl">📝</span>
           </div>
-          <h1 className="text-2xl font-extrabold text-gray-900">Create Account</h1>
-          <p className="text-sm text-gray-500 mt-1 font-medium">Join Bharatam LMS today</p>
+          <h1 className="text-2xl font-extrabold text-gray-900">{showOtp ? 'Verify OTP' : 'Create Account'}</h1>
+          <p className="text-sm text-gray-500 mt-1 font-medium">{showOtp ? 'Enter OTP sent to +91 ' + phoneNumber : 'Join Bharatam LMS today'}</p>
         </div>
 
         {/* Card */}
         <form onSubmit={handleSignup} className="bg-white w-full rounded-[2rem] shadow-xl p-6 border border-gray-100">
+          {showOtp ? <PhoneCode phone={phone} /> : (
+          <fieldset disabled={isLoading}>
           {/* Full Name */}
           <div className="mb-4">
             <label className="text-sm font-bold text-gray-700 mb-1.5 block">Full Name</label>
@@ -137,7 +80,9 @@ export default function CreateAccount({ onSwitch }) {
             </div>
           </div>
 
-          <input type="hidden" value="trainer" />
+          </fieldset>
+          )}
+          <div id={phone.captchaId} />
 
           {/* Submit Button */}
           <button 
@@ -147,7 +92,7 @@ export default function CreateAccount({ onSwitch }) {
           >
             {isLoading ? (
               <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-            ) : "Sign Up"}
+            ) : showOtp ? "Verify & Login" : "Sign Up"}
           </button>
         </form>
 
@@ -155,7 +100,8 @@ export default function CreateAccount({ onSwitch }) {
         <div className="mt-6 text-center">
           <span className="text-sm text-gray-500 font-medium">Already have an account?</span>
           <button 
-            onClick={() => onSwitch && onSwitch('signin')}
+            disabled={isLoading}
+          onClick={() => onSwitch && onSwitch('signin')}
             className="ml-1.5 text-sm text-orange-500 font-bold hover:text-orange-600 transition-colors"
           >
             Sign In

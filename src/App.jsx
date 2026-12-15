@@ -86,7 +86,7 @@ function App() {
           {page === 'signin' ? (
             <SignIn onSwitch={setPage} onLoginSuccess={handleLoginSuccess} />
           ) : page === 'signup' ? (
-            <SignUp onSwitch={setPage} />
+            <SignUp onSwitch={setPage} onLoginSuccess={handleLoginSuccess} />
           ) : page === 'staff_portal' ? (
             <StaffPortal user={user} onLogout={handleLogout} />
           ) : page === 'admin_dashboard' ? (

@@ -1,5 +1,6 @@
 import { signOut } from 'firebase/auth';
 import { doc, getDocFromServer } from 'firebase/firestore';
+import { loadTrainer } from './trainerAuth.js';
 
 const key = 'eLearningUser';
 const routes = new Map([
@@ -43,8 +44,9 @@ export async function restoreSession(auth, db) {
   try {
     const session = portalSession(JSON.parse(sessionStorage.getItem(key)));
     if (!session) return null;
-    if (session.page === 'admin_dashboard') {
-      const verified = await adminProfile(auth, db);
+    if (session.page === 'admin_dashboard' || session.page === 'staff_portal') {
+      const verified = session.page === 'admin_dashboard'
+        ? await adminProfile(auth, db) : await loadTrainer(auth, db);
       if (session.user.uid !== verified.uid) return null;
       return portalSession(verified);
     }
