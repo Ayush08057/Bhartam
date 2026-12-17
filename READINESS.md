@@ -80,3 +80,11 @@ The overview watches purchases first, then payments, orders and enrollments in t
 Active Courses opens approved courses. Total Enrollments and View All open the full course list. Enrollment totals use course counters and fall back to the transaction record count when the sum is zero. This fallback is an estimate. Confirm which production records represent completed sales and actual enrollments before relying on these figures for financial reporting. Commission, settlement and payout formulas are unchanged.
 
 Run `npm run test:baseline` for the overview helpers, build, startup and emulator tests. The local browser check used a synthetic admin, an unsold course, two successive payment amounts and a higher-priority purchase. It verified the switch in the chart and navigation to Transactions.
+
+## Step 5 — Trainer Dashboard
+
+The trainer signs in and sees their own courses, approvals, earnings and learners. Total Courses opens My Courses. My Students includes legacy enrollments linked by course ID. Learners are grouped by user ID, then email, then individual record when neither is present. Course-only enrollment records do not add money to the wallet.
+
+Revenue uses the first nonempty trainer history source in the same order as Step 4. Completed credits use the transaction commission, then the course rate, then the global rate. Missing sale status keeps the legacy completed default. Pending requests reserve funds and rejected requests release them. A completed payout linked through withdrawalRequestId or requestId replaces its matching request in the history. The dashboard no longer adds sample balances.
+
+Before rollout, verify that sales collections are alternatives, confirm payment status values, and reconcile payouts with requests. Independent sales split across collections could be omitted. Unlinked payouts could duplicate an approved request. Client-side checks do not enforce the available balance across devices. A trusted backend must validate and reserve funds before real settlement.

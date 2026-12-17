@@ -5,7 +5,9 @@ import { db } from '../firebase';
 import { collection, query, where, getDocs, addDoc, updateDoc, doc, deleteDoc, getDoc, arrayUnion, arrayRemove, setDoc, writeBatch, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { uploadToBunny, uploadToBunnyStream, normalizeBunnyUrl, checkCdnFile, resolveBunnyVideoUrl } from '../utils/bunny';
 import { weeklySeries } from '../utils/displayData';
-import { sharePendingReads, readCourseBatches } from '../utils/collectionReads';
+import { courseUpdates } from '../utils/collectionReads';
+import { courseStatus, recentUploads, watchPurchases } from '../utils/adminOverview';
+import { trainerHistory, trainerOverview, trainerTransaction } from '../utils/trainerOverview';
 
 // Normalize various upload responses into a playable URL/embed
 const normalizeSavedVideoUrl = (raw) => {
@@ -67,17 +69,18 @@ export default function StaffPortal({ user, onLogout }) {
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [failedThumbnails, setFailedThumbnails] = useState(new Set());
 
-  // Dynamic Dashboard State
-  const [dashboardStats, setDashboardStats] = useState({
-    earnings: 0,
-    students: 0
-  });
+  const [sales, setSales] = useState(null);
+  const [payouts, setPayouts] = useState(null);
+  const [requests, setRequests] = useState(null);
+  const [enrollments, setEnrollments] = useState([]);
 
   const [globalCommission, setGlobalCommission] = useState(20);
 
   const [payoutAmount, setPayoutAmount] = useState('');
   const [isWithdrawModalOpen, setIsWithdrawModalOpen] = useState(false);
-  const [transactions, setTransactions] = useState([]);
+  const [sendingRequest, setSendingRequest] = useState(false);
+  const transactions = useMemo(() => trainerHistory(sales || [], payouts || [], requests || []),
+    [sales, payouts, requests]);
   
   // Interactive Revenue Portal States
   const [chartTimeframe, setChartTimeframe] = useState('6months'); // '30days' | '6months'
@@ -90,7 +93,8 @@ export default function StaffPortal({ user, onLogout }) {
   const [txSort, setTxSort] = useState('newest'); // 'newest' | 'oldest' | 'high' | 'low'
   const [txPage, setTxPage] = useState(1);
   const [txPerPage, setTxPerPage] = useState(5);
-  const [selectedTx, setSelectedTx] = useState(null);
+  const [selectedTxId, setSelectedTxId] = useState(null);
+  const selectedTx = transactions.find(tx => tx.id === selectedTxId);
   
   // My Students Tab States
   const [studentSearch, setStudentSearch] = useState('');
@@ -156,16 +160,17 @@ export default function StaffPortal({ user, onLogout }) {
       for (let i = 29; i >= 0; i--) {
         const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
         const dayStr = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
-        const dateKey = d.toISOString().split('T')[0]; // YYYY-MM-DD
+        const dateKey = d.toDateString();
         days.push({ key: dateKey, label: dayStr, amount: 0 });
       }
       
       // Populate amounts
       transactions.forEach(tx => {
         if (tx.type !== (chartType === 'earnings' ? 'credit' : 'debit')) return;
-        const txDate = new Date(tx.date);
+        if (tx.createdAt == null || tx.status !== 'Completed') return;
+        const txDate = new Date(tx.createdAt);
         if (isNaN(txDate)) return;
-        const dateKey = txDate.toISOString().split('T')[0];
+        const dateKey = txDate.toDateString();
         const dayObj = days.find(d => d.key === dateKey);
         if (dayObj) {
           dayObj.amount += Number(tx.amount || 0);
@@ -185,7 +190,8 @@ export default function StaffPortal({ user, onLogout }) {
       
       transactions.forEach(tx => {
         if (tx.type !== (chartType === 'earnings' ? 'credit' : 'debit')) return;
-        const txDate = new Date(tx.date);
+        if (tx.createdAt == null || tx.status !== 'Completed') return;
+        const txDate = new Date(tx.createdAt);
         if (isNaN(txDate)) return;
         const key = `${txDate.getFullYear()}-${txDate.getMonth()}`;
         const monthObj = months.find(m => m.key === key);
@@ -272,9 +278,9 @@ export default function StaffPortal({ user, onLogout }) {
     // Sorting
     list.sort((a, b) => {
       if (txSort === 'newest') {
-        return new Date(b.date) - new Date(a.date);
+        return b.createdAt - a.createdAt;
       } else if (txSort === 'oldest') {
-        return new Date(a.date) - new Date(b.date);
+        return a.createdAt - b.createdAt;
       } else if (txSort === 'high') {
         return b.amount - a.amount;
       } else if (txSort === 'low') {
@@ -303,6 +309,7 @@ export default function StaffPortal({ user, onLogout }) {
 
   const handleRequestPayout = async (e) => {
     if (e) e.preventDefault();
+    if (sendingRequest || !walletReady) return;
     const amount = parseFloat(payoutAmount);
     if (isNaN(amount) || amount <= 0) {
       alert("Please enter a valid payout amount.");
@@ -314,7 +321,7 @@ export default function StaffPortal({ user, onLogout }) {
     }
 
     try {
-      // Save to Firestore bharatam_withdrawal_requests so SuperAdmin can see and approve it
+      setSendingRequest(true);
       await addDoc(collection(db, 'bharatam_withdrawal_requests'), {
         trainerId:     user?.uid || '',
         trainerName:   user?.fullName || user?.displayName || '',
@@ -329,22 +336,14 @@ export default function StaffPortal({ user, onLogout }) {
         createdAt:     serverTimestamp(),
       });
 
-      // Also reflect in local state so the trainer sees it immediately
-      const newTx = {
-        id: Date.now(),
-        type: 'debit',
-        title: `Payout Request — A/C ****${profileData.bankAccount ? profileData.bankAccount.slice(-4) : '****'}`,
-        date: new Date().toLocaleDateString('en-IN', { year: 'numeric', month: 'short', day: '2-digit' }),
-        amount,
-        status: 'Pending',
-      };
-      setTransactions(prev => [newTx, ...prev]);
       setPayoutAmount('');
       setIsWithdrawModalOpen(false);
       alert("Withdrawal request submitted! Super Admin will review and approve it shortly.");
     } catch (err) {
       console.error('Failed to submit withdrawal request:', err);
       alert("Failed to submit request: " + err.message);
+    } finally {
+      setSendingRequest(false);
     }
   };
 
@@ -380,9 +379,6 @@ export default function StaffPortal({ user, onLogout }) {
   };
 
   const [courses, setCourses] = useState([]);
-  const readTrainerDocs = useMemo(() => sharePendingReads((name, uid) =>
-    getDocs(query(collection(db, name), where('trainerId', '==', uid)))
-  ), []);
   // Pagination for My Courses table
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(6); // items per page
@@ -402,58 +398,14 @@ export default function StaffPortal({ user, onLogout }) {
   const [isSubscriptionsLoaded, setIsSubscriptionsLoaded] = useState(false);
   const [isLoadingCourses, setIsLoadingCourses] = useState(true);
 
-  // Base values matching the user's screenshot
-  const BASE_EARNINGS = 240000;
-  const BASE_WITHDRAWN = 23000;
-  const BASE_PENDING = 0;
-
-  // Calculate dynamic metrics on top of base screenshot values
-  const totalEarnings = useMemo(() => {
-    const additional = transactions
-      .filter(tx => tx.type === 'credit')
-      .reduce((sum, tx) => {
-        const matchedCourse = courses.find(c => c.id === tx.courseId);
-        const commission = typeof tx.commission === 'number'
-          ? tx.commission
-          : ((matchedCourse && typeof matchedCourse.commission === 'number') ? matchedCourse.commission : globalCommission);
-        const netAmt = Number(tx.amount || 0) * (100 - commission) / 100;
-        return sum + netAmt;
-      }, 0);
-    return Math.round(BASE_EARNINGS + additional);
-  }, [transactions, courses, globalCommission]);
-
-  const totalCommissionCut = useMemo(() => {
-    let additionalCut = 0;
-    transactions
-      .filter(tx => tx.type === 'credit')
-      .forEach(tx => {
-        const matchedCourse = courses.find(c => c.id === tx.courseId);
-        const commission = typeof tx.commission === 'number'
-          ? tx.commission
-          : ((matchedCourse && typeof matchedCourse.commission === 'number') ? matchedCourse.commission : globalCommission);
-        const feeAmt = Math.round((Number(tx.amount || 0) * commission) / 100);
-        additionalCut += feeAmt;
-      });
-    return Math.round(60000 + additionalCut); // Base platform fee cut of ₹60,000 + additional transaction cuts
-  }, [transactions, courses, globalCommission]);
-
-  const withdrawnAmount = useMemo(() => {
-    const additional = transactions
-      .filter(tx => tx.type === 'debit' && tx.status === 'Completed')
-      .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
-    return BASE_WITHDRAWN + additional;
-  }, [transactions]);
-
-  const pendingPayout = useMemo(() => {
-    const additional = transactions
-      .filter(tx => tx.type === 'debit' && tx.status !== 'Completed')
-      .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
-    return BASE_PENDING + additional;
-  }, [transactions]);
-
-  const availableBalance = useMemo(() => {
-    return totalEarnings - withdrawnAmount - pendingPayout;
-  }, [totalEarnings, withdrawnAmount, pendingPayout]);
+  const overview = useMemo(() => trainerOverview(transactions, courses, globalCommission, enrollments),
+    [transactions, courses, globalCommission, enrollments]);
+  const { totalEarnings, totalCommissionCut, withdrawnAmount, students: trainerStudentsList } = overview;
+  const [settingsReady, setSettingsReady] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
+  const walletReady = settingsReady && !historyError && sales && payouts && requests && !isLoadingCourses;
+  const availableBalance = walletReady ? overview.availableBalance : 0;
+  const dashboardStats = { earnings: totalEarnings, students: trainerStudentsList.length };
 
   useEffect(() => {
     const unsubscribeAds = onSnapshot(collection(db, "advertisements"), (snapshot) => {
@@ -480,6 +432,7 @@ export default function StaffPortal({ user, onLogout }) {
     });
 
     const unsubscribeSettings = onSnapshot(doc(db, 'bharatam_settings', 'global'), (snapshot) => {
+      setSettingsReady(true);
       if (snapshot.exists()) {
         const data = snapshot.data();
         if (typeof data.commissionRate === 'number') {
@@ -494,6 +447,7 @@ export default function StaffPortal({ user, onLogout }) {
       }
     }, (error) => {
       console.error("Failed to fetch settings:", error);
+      setHistoryError(true);
     });
 
     return () => {
@@ -505,116 +459,112 @@ export default function StaffPortal({ user, onLogout }) {
 
   useEffect(() => {
     if (!user?.uid) return;
-    const fetchCourses = async () => {
-      setIsLoadingCourses(true);
-      try {
-        const querySnapshot = await readTrainerDocs('bharatam_courses', user.uid);
-        
-        const fetchedCourses = await Promise.all(querySnapshot.docs.map(async (courseDoc) => {
-          const courseData = { id: courseDoc.id, ...courseDoc.data() };
-          
-          // Map new field names to legacy field names for backward compatibility
-          const mappedCourseData = {
-            ...courseData,
-            // Map courseName to title
-            title: courseData.courseName || courseData.title || '',
-            // Map thumbnailUrl to thumbnail
-            thumbnail: courseData.thumbnailUrl || courseData.thumbnail || '',
-            // Keep both old and new field names
-            courseName: courseData.courseName || courseData.title || '',
-            thumbnailUrl: courseData.thumbnailUrl || courseData.thumbnail || '',
-            // Map oneTimePrice to price
-            price: courseData.oneTimePrice || courseData.price || '0',
-            oneTimePrice: courseData.oneTimePrice || courseData.price || 0,
-            // Keep category and subject the same
-            subject: courseData.category || courseData.subject || '',
-            category: courseData.category || courseData.subject || '',
-            // Map status
-            status: courseData.approvalStatus === 'approved' ? 'Approved' : (courseData.approvalStatus === 'pending' ? 'Pending Review' : (courseData.approvalStatus === 'rejected' ? 'Rejected' : 'Draft'))
-          };
-          
-          // Fetch videos subcollection
-          let subVideos = [];
-          try {
-            const videosSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "videos"));
-            subVideos = videosSnap.docs.map(d => {
-              const data = d.data();
-              return {
-                id: d.id,
-                title: data.fileName || data.title || '',
-                url: data.bunnyVideoId || data.url || '',
-                contentType: data.contentType || 'video',
-                accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
-                status: data.approvalStatus === 'approved' ? 'Approved' : (data.status === 'active' ? 'Approved' : (data.status || 'Pending')),
-                addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
-                ...data
-              };
-            });
-          } catch (e) {
-            console.warn("Failed to fetch subcollection videos:", e);
-          }
-
-          // Fetch pdfs subcollection
-          let subPdfs = [];
-          try {
-            const pdfsSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "pdfs"));
-            const processPdfDoc = d => {
-              const data = d.data();
-              return {
-                id: d.id,
-                title: data.fileName || data.title || '',
-                url: data.storageUrl || data.bunnyVideoId || data.url || '',
-                contentType: data.contentType || 'pdf',
-                accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
-                status: data.approvalStatus === 'approved' ? 'Approved' : (data.status === 'active' ? 'Approved' : (data.status || 'Pending')),
-                addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
-                ...data
-              };
-            };
-            subPdfs = pdfsSnap.docs.map(processPdfDoc);
-          } catch (e) {
-            console.warn("Failed to fetch subcollection pdfs:", e);
-          }
-
-          // Fetch achievements subcollection
-          let subAchievements = [];
-          try {
-            const achievementsSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "achievements"));
-            const processAchievementDoc = d => {
-              const data = d.data();
-              return {
-                id: d.id,
-                title: data.fileName || data.title || '',
-                url: data.storageUrl || data.url || '',
-                contentType: data.contentType || 'achievement',
-                accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
-                status: data.approvalStatus === 'approved' ? 'Approved' : (data.status === 'active' ? 'Approved' : (data.status || 'Pending')),
-                addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
-                ...data
-              };
-            };
-            subAchievements = achievementsSnap.docs.map(processAchievementDoc);
-          } catch (e) {
-            console.warn("Failed to fetch subcollection achievements:", e);
-          }
-
-          return {
-            ...mappedCourseData,
-            videos: subVideos.length > 0 ? subVideos : (mappedCourseData.videos || []),
-            pdfs: subPdfs.length > 0 ? subPdfs : (mappedCourseData.pdfs || []),
-            achievements: subAchievements.length > 0 ? subAchievements : (mappedCourseData.achievements || [])
-          };
-        }));
-        
-        setCourses(fetchedCourses);
-      } catch (err) {
-        console.error(err);
-        setCourses([]);
-      } finally {
-        setIsLoadingCourses(false);
-      }
+    const courseError = error => {
+      console.error('Failed to load trainer courses', error);
+      setHistoryError(true);
+      setCourses([]);
+      setIsLoadingCourses(false);
     };
-    fetchCourses();
+    const updates = courseUpdates(async courseDoc => {
+      const courseData = { ...courseDoc.data(), id: courseDoc.id };
+
+      // Map new field names to legacy field names for backward compatibility
+      const mappedCourseData = {
+        ...courseData,
+        // Map courseName to title
+        title: courseData.courseName || courseData.title || '',
+        // Map thumbnailUrl to thumbnail
+        thumbnail: courseData.thumbnailUrl || courseData.thumbnail || '',
+        // Keep both old and new field names
+        courseName: courseData.courseName || courseData.title || '',
+        thumbnailUrl: courseData.thumbnailUrl || courseData.thumbnail || '',
+        // Map oneTimePrice to price
+        price: courseData.oneTimePrice || courseData.price || '0',
+        oneTimePrice: courseData.oneTimePrice || courseData.price || 0,
+        // Keep category and subject the same
+        subject: courseData.category || courseData.subject || '',
+        category: courseData.category || courseData.subject || '',
+        // Map status
+        status: courseStatus(courseData)
+      };
+
+      // Fetch videos subcollection
+      let subVideos = [];
+      try {
+        const videosSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "videos"));
+        subVideos = videosSnap.docs.map(d => {
+          const data = d.data();
+          return {
+            id: d.id,
+            title: data.fileName || data.title || '',
+            url: data.bunnyVideoId || data.url || '',
+            contentType: data.contentType || 'video',
+            accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
+            status: data.approvalStatus === 'approved' ? 'Approved' : (data.status === 'active' ? 'Approved' : (data.status || 'Pending')),
+            addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
+            ...data
+          };
+        });
+      } catch (e) {
+        console.warn("Failed to fetch subcollection videos:", e);
+      }
+
+      // Fetch pdfs subcollection
+      let subPdfs = [];
+      try {
+        const pdfsSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "pdfs"));
+        const processPdfDoc = d => {
+          const data = d.data();
+          return {
+            id: d.id,
+            title: data.fileName || data.title || '',
+            url: data.storageUrl || data.bunnyVideoId || data.url || '',
+            contentType: data.contentType || 'pdf',
+            accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
+            status: data.approvalStatus === 'approved' ? 'Approved' : (data.status === 'active' ? 'Approved' : (data.status || 'Pending')),
+            addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
+            ...data
+          };
+        };
+        subPdfs = pdfsSnap.docs.map(processPdfDoc);
+      } catch (e) {
+        console.warn("Failed to fetch subcollection pdfs:", e);
+      }
+
+      // Fetch achievements subcollection
+      let subAchievements = [];
+      try {
+        const achievementsSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "achievements"));
+        const processAchievementDoc = d => {
+          const data = d.data();
+          return {
+            id: d.id,
+            title: data.fileName || data.title || '',
+            url: data.storageUrl || data.url || '',
+            contentType: data.contentType || 'achievement',
+            accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
+            status: data.approvalStatus === 'approved' ? 'Approved' : (data.status === 'active' ? 'Approved' : (data.status || 'Pending')),
+            addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
+            ...data
+          };
+        };
+        subAchievements = achievementsSnap.docs.map(processAchievementDoc);
+      } catch (e) {
+        console.warn("Failed to fetch subcollection achievements:", e);
+      }
+
+      return {
+        ...mappedCourseData,
+        videos: subVideos.length > 0 ? subVideos : (mappedCourseData.videos || []),
+        pdfs: subPdfs.length > 0 ? subPdfs : (mappedCourseData.pdfs || []),
+        achievements: subAchievements.length > 0 ? subAchievements : (mappedCourseData.achievements || [])
+      };
+    }, apply => {
+      setCourses(apply);
+      setIsLoadingCourses(false);
+    }, courseError);
+    const stopCourses = onSnapshot(query(collection(db, 'bharatam_courses'), where('trainerId', '==', user.uid)),
+      updates.next, error => { updates.close(); courseError(error); });
 
     // Load current user's subscriptions + saved profile fields
     const loadSubscriptions = async () => {
@@ -645,7 +595,11 @@ export default function StaffPortal({ user, onLogout }) {
       }
     };
     loadSubscriptions();
-  }, [user, readTrainerDocs]);
+    return () => {
+      updates.close();
+      stopCourses();
+    };
+  }, [user?.uid]);
 
   // Set initial preferred payout channel based on loaded data
   useEffect(() => {
@@ -662,90 +616,21 @@ export default function StaffPortal({ user, onLogout }) {
   // Load real transactions from Firestore
   useEffect(() => {
     if (!user?.uid) return;
-    const fetchTransactions = async () => {
-      try {
-        const collectionsToTry = ['purchases', 'payments', 'orders', 'enrollments'];
-        let fetched = [];
-
-        for (const colName of collectionsToTry) {
-          const snap = await readTrainerDocs(colName, user.uid);
-          if (!snap.empty) {
-            const mapped = snap.docs.map(d => {
-              const data = d.data();
-              return {
-                id: d.id,
-                type: data.type === 'payout' || data.type === 'debit' ? 'debit' : 'credit',
-                title: data.title || data.courseTitle || `Course Purchase - ${data.courseTitle || ''}`,
-                date: data.date || (data.createdAt && data.createdAt.toDate ? data.createdAt.toDate().toLocaleDateString('en-IN') : (data.createdAt || '')),
-                amount: Number(data.amount || data.price || data.totalAmount || 0),
-                status: data.status || 'Completed',
-                studentName: data.studentName || data.userName || data.name || 'Learner',
-                studentEmail: data.studentEmail || data.email || '—',
-                courseId: data.courseId || '',
-                commission: data.commission
-              };
-            });
-            fetched = fetched.concat(mapped);
-          }
-        }
-
-        // Also fetch payouts if a 'payouts' collection exists
-        const payoutQ = query(collection(db, 'payouts'), where('trainerId', '==', user.uid));
-        const payoutSnap = await getDocs(payoutQ);
-        if (!payoutSnap.empty) {
-          const mappedPayouts = payoutSnap.docs.map(d => {
-            const data = d.data();
-            return {
-              id: `payout-${d.id}`,
-              type: 'debit',
-              title: data.title || 'Payout Transferred to Bank',
-              date: data.date || (data.createdAt && data.createdAt.toDate ? data.createdAt.toDate().toLocaleDateString() : (data.createdAt || '')),
-              amount: data.amount || 0,
-              status: data.status || 'Completed'
-            };
-          });
-          fetched = fetched.concat(mappedPayouts);
-        }
-
-        // sort by date if possible (best-effort), else keep as-is
-        fetched.sort((a, b) => new Date(b.date) - new Date(a.date));
-        setTransactions(fetched);
-      } catch (err) {
-        console.error('Failed to load transactions from Firestore', err);
-        setTransactions([]);
+    const listen = (name, receive) => onSnapshot(
+      query(collection(db, name), where('trainerId', '==', user.uid)),
+      snapshot => receive(snapshot.docs.map(d => trainerTransaction(d.data(), name, d.id))),
+      error => {
+        console.error('Failed to read trainer history', name, error);
+        setHistoryError(true);
+        receive(null);
       }
-    };
-    fetchTransactions();
-
-    // Real-time listener: trainer's own withdrawal requests → reflect approved/rejected status
-    const withdrawQ = query(
-      collection(db, 'bharatam_withdrawal_requests'),
-      where('trainerId', '==', user.uid)
     );
-    const unsubWithdraw = onSnapshot(withdrawQ, (snap) => {
-      const firestoreRequests = snap.docs.map(d => {
-        const data = d.data();
-        const dateVal = data.createdAt;
-        const dateStr = dateVal
-          ? (dateVal.seconds ? new Date(dateVal.seconds * 1000).toLocaleDateString('en-IN', { year: 'numeric', month: 'short', day: '2-digit' }) : new Date(dateVal).toLocaleDateString('en-IN', { year: 'numeric', month: 'short', day: '2-digit' }))
-          : new Date().toLocaleDateString('en-IN', { year: 'numeric', month: 'short', day: '2-digit' });
-        const status = data.status === 'approved' ? 'Completed' : data.status === 'rejected' ? 'Rejected' : 'Pending';
-        return {
-          id: `wr-${d.id}`,
-          type: 'debit',
-          title: `Withdrawal Request${data.bankAccount ? ` — A/C ****${String(data.bankAccount).slice(-4)}` : ''}`,
-          date: dateStr,
-          amount: Number(data.amount || 0),
-          status,
-          _fromFirestore: true,
-        };
-      });
-      // Merge: keep local-only debit entries and replace with Firestore ones
-      setTransactions(prev => {
-        const localOnly = prev.filter(t => t.type === 'credit' || !t._fromFirestore);
-        return [...firestoreRequests, ...localOnly.filter(t => t.type !== 'debit' || !t.id?.startsWith('wr-'))];
-      });
-    }, () => {/* ignore errors */});
+    const stopSales = watchPurchases((name, receive) => listen(name, rows => {
+      if (rows === null) setSales(null);
+      else receive(rows);
+    }), setSales);
+    const stopPayouts = listen('payouts', setPayouts);
+    const unsubWithdraw = listen('bharatam_withdrawal_requests', setRequests);
 
     // Real-time listener: reviews for this trainer's courses
     const reviewsQ = query(
@@ -765,158 +650,34 @@ export default function StaffPortal({ user, onLogout }) {
     });
 
     return () => {
+      stopSales();
+      stopPayouts();
       unsubWithdraw();
       unsubReviews();
     };
-  }, [user, readTrainerDocs]);
+  }, [user?.uid]);
 
-  // Compute dynamic dashboard stats: earnings from purchases, students from unique purchasers
+  // Older enrollments can be linked by course alone. Keep them out of the wallet.
+  const courseIds = JSON.stringify(courses.map(c => c.id).sort());
   useEffect(() => {
-    if (!user?.uid || isLoadingCourses) return;
-    let cancelled = false;
-    const computeStats = async () => {
-      try {
-        // Calculate earnings and students from purchases collection
-        let totalEarnings = 0;
-        let uniqueStudents = new Set();
-        let hasPurchaseData = false;
-
-        // METHOD 1: Fetch purchases where this trainer's courses were bought (PRIMARY)
-        try {
-          const purchasesSnap = await readTrainerDocs('purchases', user.uid);
-          
-          if (!purchasesSnap.empty) {
-            hasPurchaseData = true;
-            purchasesSnap.docs.forEach(doc => {
-              const data = doc.data();
-              const amount = Number(data.amount || data.price || data.totalAmount || 0);
-              
-              // Calculate dynamic trainer share based on course or global commission
-              const matchedCourse = courses.find(c => c.id === data.courseId);
-              const commission = typeof data.commission === 'number'
-                ? data.commission
-                : ((matchedCourse && typeof matchedCourse.commission === 'number') ? matchedCourse.commission : globalCommission);
-              const trainerShare = (100 - commission) / 100;
-              const trainerAmount = amount * trainerShare;
-              
-              totalEarnings += trainerAmount;
-              
-              // Track unique students who purchased
-              if (data.userId) {
-                uniqueStudents.add(data.userId);
-              }
-            });
-          }
-        } catch (e) {
-          console.warn('Purchases collection not found or error:', e);
-        }
-
-        // METHOD 2: Fallback - Try enrollments collection to count students
-        if (!hasPurchaseData || uniqueStudents.size === 0) {
-          try {
-            const trainerCourseIds = courses.map(course => course.id);
-
-            if (trainerCourseIds.length > 0) {
-              const enrollments = collection(db, 'enrollments');
-              let enrollmentDocs;
-              try {
-                enrollmentDocs = await readCourseBatches(trainerCourseIds, ids =>
-                  getDocs(query(enrollments, where('courseId', 'in', ids)))
-                );
-              } catch (error) {
-                // Some rules require an explicit trainerId constraint.
-                if (error.code !== 'permission-denied') throw error;
-                enrollmentDocs = (await readTrainerDocs('enrollments', user.uid)).docs;
-              }
-              enrollmentDocs.forEach(doc => {
-                const data = doc.data();
-                // Check if enrollment is for one of this trainer's courses
-                if (trainerCourseIds.includes(data.courseId) && data.userId) {
-                  uniqueStudents.add(data.userId);
-                  
-                  // If we didn't get earnings from purchases, calculate from enrollments
-                  if (!hasPurchaseData && data.amount) {
-                    const amount = Number(data.amount || data.price || 0);
-                    if (data.type !== 'payout' && data.type !== 'debit') {
-                      const matchedCourse = courses.find(c => c.id === data.courseId);
-                      const commission = typeof data.commission === 'number'
-                        ? data.commission
-                        : ((matchedCourse && typeof matchedCourse.commission === 'number') ? matchedCourse.commission : globalCommission);
-                      const trainerShare = (100 - commission) / 100;
-                      totalEarnings += (amount * trainerShare);
-                    }
-                  }
-                }
-              });
-            }
-          } catch (e) {
-            console.warn('Failed to fetch enrollments:', e);
-          }
-        }
-
-        // METHOD 3: Try payments, orders collections as additional fallback
-        if (!hasPurchaseData) {
-          const collectionsToTry = ['payments', 'orders'];
-          
-          for (const colName of collectionsToTry) {
-            try {
-              const snap = await readTrainerDocs(colName, user.uid);
-              
-              if (!snap.empty) {
-                hasPurchaseData = true;
-                snap.docs.forEach(doc => {
-                  const data = doc.data();
-                  const amount = Number(data.amount || data.price || 0);
-                  
-                  // Only count credits (revenue) for total earnings display
-                  if (data.type !== 'payout' && data.type !== 'debit') {
-                    const matchedCourse = courses.find(c => c.id === data.courseId);
-                    const commission = typeof data.commission === 'number'
-                      ? data.commission
-                      : ((matchedCourse && typeof matchedCourse.commission === 'number') ? matchedCourse.commission : globalCommission);
-                    const trainerShare = (100 - commission) / 100;
-                    totalEarnings += (amount * trainerShare);
-                    
-                    // Track unique students
-                    if (data.userId) {
-                      uniqueStudents.add(data.userId);
-                    }
-                  }
-                });
-                break;
-              }
-            } catch (e) {
-              console.warn(`Failed to fetch from ${colName}:`, e);
-            }
-          }
-        }
-
-        // METHOD 4: Last resort - use transactions-based calculation
-        if (!hasPurchaseData && transactions.length > 0) {
-          const credits = transactions.filter(t => t.type === 'credit').reduce((s, t) => s + (t.amount || 0), 0);
-          const trainerShare = (100 - globalCommission) / 100;
-          totalEarnings = credits * trainerShare;
-        }
-
-        // Final student count (unique purchasers/enrollees)
-        const studentsCount = uniqueStudents.size;
-
-        // Ensure earnings is never negative (show 0 instead)
-        const finalEarnings = Math.max(0, Math.round(totalEarnings));
-
-        if (cancelled) return;
-        setDashboardStats({
-          earnings: finalEarnings,
-          students: studentsCount
-        });
-      } catch (err) {
-        console.error('Failed to compute dashboard stats:', err);
-        // Keep previous values on error
-      }
+    const ids = JSON.parse(courseIds);
+    const batches = new Map();
+    const stops = [];
+    const update = (key, rows) => {
+      batches.set(key, rows);
+      setEnrollments([...batches.values()].flat());
     };
-    computeStats();
-    return () => { cancelled = true; };
-  }, [transactions, user, courses, isLoadingCourses, readTrainerDocs, globalCommission]);
+    for (let i = 0; i < ids.length; i += 10) {
+      const lookup = query(collection(db, 'enrollments'), where('courseId', 'in', ids.slice(i, i + 10)));
+      stops.push(onSnapshot(lookup, snap => {
+        update(i, snap.docs.map(d => trainerTransaction(d.data(), 'enrollments', d.id)));
+      }, error => {
+        console.warn('Could not load course enrollments', error);
+        update(i, []);
+      }));
+    }
+    return () => stops.forEach(stop => stop());
+  }, [courseIds]);
 
   const subscribeToTrainer = async (trainerId, trainerName) => {
     if (!user?.uid) {
@@ -1159,20 +920,7 @@ export default function StaffPortal({ user, onLogout }) {
         updatedAt: serverTimestamp()
       };
 
-      const docRef = await addDoc(collection(db, "bharatam_courses"), newCourseData);
-      // For local state, map to legacy field names for compatibility
-      const localCourseData = {
-        id: docRef.id,
-        ...newCourseData,
-        // Legacy field mappings
-        title: newCourseData.courseName,
-        thumbnail: newCourseData.thumbnailUrl,
-        price: newCourseData.oneTimePrice,
-        subject: newCourseData.category,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      };
-      setCourses([localCourseData, ...courses]);
+      await addDoc(collection(db, "bharatam_courses"), newCourseData);
       setIsCreateCourseModalOpen(false);
       setNewCourseForm({ 
         title: '', 
@@ -1360,48 +1108,13 @@ export default function StaffPortal({ user, onLogout }) {
         return d.toLocaleDateString('en-IN', { month: 'short', day: '2-digit' });
       });
 
-      // ── Build earnings per week from real transactions ─────────────────────
-      const earningsRaw = [0, 0, 0, 0, 0];
-      transactions.forEach(tx => {
-        if (tx.type !== 'credit') return;
-        const d = new Date(tx.date);
-        if (isNaN(d)) return;
-        const diff = Math.floor((now - d) / (1000 * 60 * 60 * 24));
-        const amt = Number(tx.amount || 0);
-        if (diff < 7) earningsRaw[4] += amt;
-        else if (diff < 14) earningsRaw[3] += amt;
-        else if (diff < 21) earningsRaw[2] += amt;
-        else if (diff < 28) earningsRaw[1] += amt;
-        else if (diff < 35) earningsRaw[0] += amt;
-      });
-      const earningsPts = earningsRaw;
-      const earningsMax = Math.max(...earningsPts, 1);
-      const yMax = Math.ceil(earningsMax / 1000) * 1000 || 1000;
+      const earningsPts = weeklySeries(overview.credits, tx => tx.share, now);
+      const earningsMax = Math.max(4, Math.ceil(Math.max(...earningsPts) / 4) * 4);
       const earningsYLabels = Array.from({ length: 5 }, (_, i) => {
-        const v = Math.round((i / 4) * yMax);
-        return v >= 1000 ? `₹${(v / 1000).toFixed(0)}k` : `₹${v}`;
+        const v = i * earningsMax / 4;
+        return '\u20b9' + (v >= 1000 ? Number((v / 1000).toFixed(2)) + 'k' : v);
       });
-
-      // ── Build student count per week ───────────────────────────────────────
-      // Use unique enrolled students per week from transactions (credit entries = enrollment)
-      const studentRaw = [0, 0, 0, 0, 0];
-      const seenStudents = new Set();
-      transactions.forEach(tx => {
-        if (tx.type !== 'credit') return;
-        const d = new Date(tx.date);
-        if (isNaN(d)) return;
-        const diff = Math.floor((now - d) / (1000 * 60 * 60 * 24));
-        const key = tx.studentId || tx.userId || (tx.id + '_' + diff);
-        if (!seenStudents.has(key)) {
-          seenStudents.add(key);
-          if (diff < 7) studentRaw[4]++;
-          else if (diff < 14) studentRaw[3]++;
-          else if (diff < 21) studentRaw[2]++;
-          else if (diff < 28) studentRaw[1]++;
-          else if (diff < 35) studentRaw[0]++;
-        }
-      });
-      const studentVals = studentRaw;
+      const studentVals = weeklySeries(trainerStudentsList, undefined, now);
       const studentMax = Math.max(...studentVals, 1);
       const studentYTicks = [0, Math.round(studentMax * 0.33), Math.round(studentMax * 0.66), studentMax];
 
@@ -1457,7 +1170,7 @@ export default function StaffPortal({ user, onLogout }) {
               return (
                 <div
                   key={c.id}
-                  onClick={() => setActiveOverviewCard(prev => prev === c.id ? null : c.id)}
+                  onClick={() => c.id === 'courses' ? setActiveTab('courses') : setActiveOverviewCard(prev => prev === c.id ? null : c.id)}
                   className={`bg-white rounded-2xl p-5 border shadow-sm flex items-center justify-between cursor-pointer transition-all select-none
                     ${isActive
                       ? 'border-orange-400 shadow-orange-100 shadow-md ring-2 ring-orange-100'
@@ -1490,11 +1203,12 @@ export default function StaffPortal({ user, onLogout }) {
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {courses.slice(0, 4).map(course => {
+              {recentUploads(courses).slice(0, 4).map(course => {
                 const isApproved = course.status === 'Approved';
                 const isPending = course.status === 'Pending Review' || course.status === 'Pending';
                 const videoCount = (course.videos || []).length;
-                const studentCount = course.enrollmentCount || course.studentsEnrolled || 0;
+                const legacyCount = Array.isArray(course.studentsEnrolled) ? course.studentsEnrolled.length : course.studentsEnrolled;
+                const studentCount = overview.members.get(course.id)?.size ?? course.enrollmentCount ?? legacyCount ?? 0;
                 const createdDate = course.createdAt
                   ? (() => { try { const d = course.createdAt.seconds ? new Date(course.createdAt.seconds * 1000) : new Date(course.createdAt); return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }); } catch { return ''; } })()
                   : '';
@@ -1546,7 +1260,7 @@ export default function StaffPortal({ user, onLogout }) {
               }));
               const line = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
               const area = `${line} L${points[points.length - 1].x.toFixed(1)},${(pT + cH).toFixed(1)} L${points[0].x.toFixed(1)},${(pT + cH).toFixed(1)} Z`;
-              const totalRevenue = transactions.filter(t => t.type === 'credit').reduce((s, t) => s + Number(t.amount || 0), 0);
+              const totalRevenue = totalEarnings;
               return (
                 <motion.div
                   animate={{ borderColor: isActive ? '#f97316' : '#f3f4f6', boxShadow: isActive ? '0 4px 24px 0 #fed7aa80' : '0 1px 3px 0 #0001' }}
@@ -1564,7 +1278,7 @@ export default function StaffPortal({ user, onLogout }) {
                     </div>
                     <div className="flex items-center gap-2">
                       {isActive && <span className="w-2 h-2 bg-orange-500 rounded-full animate-pulse" />}
-                      <span className="text-xs font-semibold text-gray-400 bg-gray-50 border border-gray-100 px-3 py-1.5 rounded-xl">This Month ▾</span>
+                      <span className="text-xs font-semibold text-gray-400 bg-gray-50 border border-gray-100 px-3 py-1.5 rounded-xl">Last 5 weeks</span>
                     </div>
                   </div>
                   <svg viewBox={`0 0 ${W} ${H}`} className="w-full mt-3" style={{ height: '140px' }} preserveAspectRatio="none">
@@ -1622,7 +1336,7 @@ export default function StaffPortal({ user, onLogout }) {
                     </div>
                     <div className="flex items-center gap-2">
                       {isActive && <span className="w-2 h-2 bg-orange-500 rounded-full animate-pulse" />}
-                      <span className="text-xs font-semibold text-gray-400 bg-gray-50 border border-gray-100 px-3 py-1.5 rounded-xl">This Month ▾</span>
+                      <span className="text-xs font-semibold text-gray-400 bg-gray-50 border border-gray-100 px-3 py-1.5 rounded-xl">Last 5 weeks</span>
                     </div>
                   </div>
                   <div className="flex gap-2 mt-3" style={{ height: '140px' }}>
@@ -1666,45 +1380,6 @@ export default function StaffPortal({ user, onLogout }) {
     }
 
     if (activeTab === 'students') {
-      // Filter out credits
-      const creditTx = transactions.filter(t => t.type === 'credit');
-
-      // Build unique student records
-      const studentMap = {};
-      creditTx.forEach(t => {
-        const matchedCourse = courses.find(c => c.id === t.courseId);
-        const emailKey = (t.studentEmail || '').toLowerCase() || (t.studentName || '').toLowerCase() || 'unknown';
-        
-        if (!studentMap[emailKey]) {
-          studentMap[emailKey] = {
-            email: t.studentEmail || '—',
-            name: t.studentName || 'Learner',
-            purchasedCourses: [],
-            totalPaid: 0,
-            totalTrainerEarnings: 0,
-            lastPurchaseDate: t.date || (t.createdAt ? new Date(t.createdAt.seconds * 1000).toLocaleDateString('en-IN') : '—'),
-            id: t.userId || t.id
-          };
-        }
-
-        const amt = Number(t.amount || 0);
-        const commission = typeof t.commission === 'number'
-          ? t.commission
-          : ((matchedCourse && typeof matchedCourse.commission === 'number') ? matchedCourse.commission : globalCommission);
-        const netAmt = Math.round(amt * (100 - commission) / 100);
-
-        studentMap[emailKey].totalPaid += amt;
-        studentMap[emailKey].totalTrainerEarnings += netAmt;
-        studentMap[emailKey].purchasedCourses.push({
-          courseId: t.courseId,
-          title: t.courseTitle || matchedCourse?.title || 'Course Package',
-          amount: amt,
-          trainerShare: netAmt,
-          date: t.date || (t.createdAt ? new Date(t.createdAt.seconds * 1000).toLocaleDateString('en-IN') : '—')
-        });
-      });
-
-      const trainerStudentsList = Object.values(studentMap);
 
       // Filter by search query
       const filteredStudents = trainerStudentsList.filter(s => {
@@ -1722,7 +1397,7 @@ export default function StaffPortal({ user, onLogout }) {
       // Total figures
       const totalStudentsCount = trainerStudentsList.length;
       const totalGrossSales = trainerStudentsList.reduce((s, st) => s + st.totalPaid, 0);
-      const totalNetEarnings = trainerStudentsList.reduce((s, st) => s + st.totalTrainerEarnings, 0);
+      const totalNetEarnings = totalEarnings;
 
       const avatarColors = ['bg-orange-100 text-orange-600', 'bg-blue-100 text-blue-600', 'bg-emerald-100 text-emerald-600', 'bg-amber-100 text-amber-600', 'bg-violet-100 text-violet-600', 'bg-indigo-100 text-indigo-600'];
 
@@ -2233,7 +1908,6 @@ export default function StaffPortal({ user, onLogout }) {
                                   if (confirm('Delete "' + course.title + '"?')) {
                                     try {
                                       await deleteDoc(doc(db, "bharatam_courses", course.id));
-                                      setCourses(courses.filter(c => c.id !== course.id));
                                     } catch(err) {
                                       console.error("Failed to delete course", err);
                                       alert("Failed to delete");
@@ -2332,6 +2006,7 @@ export default function StaffPortal({ user, onLogout }) {
               
               <button
                 onClick={() => setIsWithdrawModalOpen(true)}
+                disabled={!walletReady}
                 className="flex items-center justify-center gap-2 px-6 py-3 bg-gradient-to-r from-orange-500 to-orange-400 hover:from-orange-600 hover:to-orange-500 text-white font-bold rounded-xl shadow-lg shadow-orange-200 hover:-translate-y-0.5 active:scale-95 transition-all w-full sm:w-auto cursor-pointer"
               >
                 <CreditCard className="w-5 h-5" />
@@ -2361,7 +2036,7 @@ export default function StaffPortal({ user, onLogout }) {
                 <div className="mt-4">
                   <p className="text-gray-400 font-bold uppercase tracking-wider text-xs mb-1">Available Balance</p>
                   <h3 className="text-4xl font-black text-white tracking-tight">
-                    ₹{availableBalance.toLocaleString()}
+                    {historyError ? 'Unavailable' : walletReady ? '₹' + availableBalance.toLocaleString() : 'Loading…'}
                   </h3>
                 </div>
               </div>
@@ -2691,7 +2366,7 @@ export default function StaffPortal({ user, onLogout }) {
                       {paginatedTransactions.map((tx) => (
                         <div 
                           key={tx.id} 
-                          onClick={() => setSelectedTx(tx)}
+                          onClick={() => setSelectedTxId(tx.id)}
                           className="group flex items-center justify-between p-4 rounded-2xl hover:bg-orange-50/30 transition-all border border-transparent hover:border-orange-100/30 cursor-pointer"
                         >
                           <div className="flex items-center gap-4 min-w-0">
@@ -2914,7 +2589,7 @@ export default function StaffPortal({ user, onLogout }) {
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  onClick={() => setSelectedTx(null)}
+                  onClick={() => setSelectedTxId(null)}
                   className="absolute inset-0 bg-black/60 backdrop-blur-sm"
                 />
                 
@@ -2927,7 +2602,7 @@ export default function StaffPortal({ user, onLogout }) {
                   <div className="flex justify-between items-center mb-6">
                     <h3 className="text-xl font-black text-gray-900">Receipt Details</h3>
                     <button 
-                      onClick={() => setSelectedTx(null)}
+                      onClick={() => setSelectedTxId(null)}
                       className="w-8 h-8 rounded-full bg-gray-50 flex items-center justify-center text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition-colors font-bold cursor-pointer"
                     >
                       ✕
@@ -4809,7 +4484,7 @@ export default function StaffPortal({ user, onLogout }) {
 
                 <button
                   onClick={handleRequestPayout}
-                  disabled={availableBalance <= 0 || !payoutAmount}
+                  disabled={sendingRequest || availableBalance <= 0 || !payoutAmount}
                   className="w-full bg-orange-500 hover:bg-orange-600 disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed text-white text-sm font-extrabold py-4 rounded-xl transition-all shadow-lg shadow-orange-100 active:scale-95 flex items-center justify-center gap-1.5"
                 >
                   💳 Confirm Payout
