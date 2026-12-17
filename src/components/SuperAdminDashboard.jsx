@@ -1,4 +1,5 @@
 import { needsReview, saveReview } from '../utils/courseReview';
+import CourseCertificate from './CourseCertificate';
 import { Fragment, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -2922,6 +2923,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                 <ArrowLeft className="w-4 h-4" />
                 Back to courses
               </button>
+              {import.meta.env.VITE_CERTIFICATES_ENABLED === 'true' &&
+                <CourseCertificate key={course.id} admin courseId={course.id} />}
               <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                 <h3 className="text-2xl font-black text-slate-950 break-words">{course.title || 'Untitled Course'}</h3>
                 <span className={`w-fit inline-flex items-center gap-2 text-[11px] font-bold px-2.5 py-1 rounded-full ${isApprovedStatus(course.status) ? 'bg-emerald-50 text-emerald-600' : (course.status === 'Rejected' ? 'bg-red-50 text-red-500' : 'bg-amber-50 text-amber-600')}`}>

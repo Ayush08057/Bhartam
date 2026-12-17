@@ -4,6 +4,7 @@ import { db } from '../firebase';
 import { groupEnrollments, lessonProgress, materialUrl } from '../utils/courseAccess';
 import { displayDate } from '../utils/displayData';
 import CoursePractice from './CoursePractice';
+import CourseCertificate from './CourseCertificate';
 
 function Materials({ courseId, uid, enrollmentId }) {
   const [files, setFiles] = useState({});
@@ -138,6 +139,8 @@ export default function LearnerAccount({ uid, courses, billing }) {
           <CoursePractice key={'practice-' + row.id} uid={uid} courseId={id} enrollmentId={row.id}
             assessment={courses.find(c => c.id === id)?.assessment} />
         )}
+        {import.meta.env.VITE_CERTIFICATES_ENABLED === 'true' && state === 'Active' && selected === id &&
+          <CourseCertificate key={'final-' + row.id} courseId={id} enrollmentId={row.id} />}
       </div>
     ))}
   </div>;
