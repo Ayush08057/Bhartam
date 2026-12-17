@@ -1,6 +1,7 @@
 import { signOut } from 'firebase/auth';
 import { doc, getDocFromServer } from 'firebase/firestore';
 import { loadTrainer } from './trainerAuth.js';
+import { recruiterProfile } from './companyAccess.js';
 
 const key = 'eLearningUser';
 const routes = new Map([
@@ -24,33 +25,42 @@ export function portalSession(profile) {
   return { page, user };
 }
 
-export async function adminProfile(auth, db) {
+async function resolveEmailProfile(auth, db, allowCompany) {
   await auth.authStateReady();
   const identity = auth.currentUser;
   if (!identity || identity.isAnonymous) throw new Error('Administrator sign-in required');
   const snapshot = await getDocFromServer(doc(db, 'bharatam_users', identity.uid));
   const session = portalSession({ ...snapshot.data(), uid: identity.uid });
+  if (allowCompany && session?.page === 'company_portal') {
+    if (snapshot.data().uid !== identity.uid) throw new Error('Company profile mismatch');
+    return recruiterProfile(auth, db, session.user);
+  }
   if (session?.page !== 'admin_dashboard' || auth.currentUser?.uid !== identity.uid) {
     throw new Error('Administrator profile required');
   }
   return session.user;
 }
 
+export function emailProfile(auth, db) {
+  return resolveEmailProfile(auth, db, true);
+}
+
+export function adminProfile(auth, db) {
+  return resolveEmailProfile(auth, db, false);
+}
+
 export function saveSession(user) {
-  sessionStorage.setItem(key, JSON.stringify(user));
+  sessionStorage.setItem(key, JSON.stringify({ uid: user.uid, role: user.role }));
 }
 
 export async function restoreSession(auth, db) {
   try {
     const session = portalSession(JSON.parse(sessionStorage.getItem(key)));
     if (!session) return null;
-    if (session.page === 'admin_dashboard' || session.page === 'staff_portal') {
-      const verified = session.page === 'admin_dashboard'
-        ? await adminProfile(auth, db) : await loadTrainer(auth, db);
-      if (session.user.uid !== verified.uid) return null;
-      return portalSession(verified);
-    }
-    return session;
+    const verified = session.page === 'staff_portal'
+      ? await loadTrainer(auth, db) : await emailProfile(auth, db);
+    const current = portalSession(verified);
+    return current?.page === session.page && session.user.uid === verified.uid ? current : null;
   } catch {
     return null;
   }

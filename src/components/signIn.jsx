@@ -1,9 +1,8 @@
 
 import { useState } from "react";
 import { db, auth } from "../firebase";
-import { collection, getDocs } from "firebase/firestore";
 import { signInWithEmailAndPassword, signOut } from "firebase/auth";
-import { adminProfile } from "../utils/portalSession";
+import { emailProfile } from "../utils/portalSession";
 import PhoneCode from './PhoneCode';
 import { useTrainerPhone } from './useTrainerPhone';
 
@@ -34,109 +33,25 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
       return;
     }
 
-    if (isAdminMode) {
-      try {
-        const inputEmail = (email || "").trim().toLowerCase();
-        const inputPassword = (password || "").trim();
-
-        // ── 0. Check Company / Recruiter Credentials first! ──
-        let storedCompanies = [];
-        try {
-          const raw = localStorage.getItem('bharatam_recruiter_companies');
-          if (raw) storedCompanies = JSON.parse(raw);
-        } catch (e) {
-          console.warn("Could not read stored companies", e);
-        }
-
-        const defaultCompanies = [
-          {
-            id: 'comp-1',
-            name: 'HDFC Bank',
-            industry: 'Banking',
-            email: 'recruiter@hdfcbank.com',
-            password: 'Hdfc@2026',
-            location: 'Mumbai, Maharashtra',
-            contactPerson: 'Suresh Patil (Head of Talent Acquisition)',
-            phone: '9876543210',
-            targetCourse: 'banking course'
-          },
-          {
-            id: 'comp-2',
-            name: 'Bajaj Finance Ltd',
-            industry: 'Finance',
-            email: 'hiring@bajajfinance.in',
-            password: 'Bajaj@2026',
-            location: 'Pune, Maharashtra',
-            contactPerson: 'Neha Sharma (Senior Recruiter)',
-            phone: '9822012345',
-            targetCourse: 'banking course'
-          },
-          {
-            id: 'comp-3',
-            name: 'Tata Consultancy Services (TCS)',
-            industry: 'IT',
-            email: 'campus@tcs.com',
-            password: 'Tcs@2026',
-            location: 'Pune / Mumbai',
-            contactPerson: 'Rajesh Mehta (Campus Hiring Lead)',
-            phone: '9811122233',
-            targetCourse: 'IT & Software Development'
-          }
-        ];
-
-        const allCompanies = [...storedCompanies];
-        defaultCompanies.forEach(def => {
-          if (!allCompanies.some(c => (c.email || '').toLowerCase() === def.email.toLowerCase())) {
-            allCompanies.push(def);
-          }
-        });
-
-        let matchedCompany = allCompanies.find(c =>
-          (c.email || '').trim().toLowerCase() === inputEmail &&
-          (c.password || '').trim() === inputPassword
-        );
-
-        // If not found in localStorage, also check Firestore bharatam_partner_companies collection!
-        if (!matchedCompany) {
-          try {
-            const firestoreCompaniesSnap = await getDocs(collection(db, "bharatam_partner_companies"));
-            if (!firestoreCompaniesSnap.empty) {
-              const cloudCompanies = firestoreCompaniesSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-              matchedCompany = cloudCompanies.find(c =>
-                (c.email || '').trim().toLowerCase() === inputEmail &&
-                (c.password || '').trim() === inputPassword
-              );
-            }
-          } catch (cloudErr) {
-            console.warn("Could not check Firestore partner companies:", cloudErr);
-          }
-        }
-
-        if (matchedCompany) {
-          const companyUser = {
-            uid: matchedCompany.id || `comp-${Date.now()}`,
-            fullName: matchedCompany.contactPerson || matchedCompany.name,
-            name: matchedCompany.name,
-            role: 'company',
-            email: matchedCompany.email,
-            industry: matchedCompany.industry,
-            companyData: matchedCompany
-          };
-          await signOut(auth);
-          onLoginSuccess?.(companyUser);
-          return;
-        }
-
-        await signInWithEmailAndPassword(auth, inputEmail, password);
-        const admin = await adminProfile(auth, db);
-        onLoginSuccess?.(admin);
-      } catch {
-        await signOut(auth).catch(() => console.warn('Sign-out failed'));
-        alert("Unable to sign in. Check your credentials and assigned portal access.");
-      } finally {
-        setIsLoading(false);
-      }
-      return;
+    let signedIn = false;
+    try {
+      await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+      signedIn = true;
+      const profile = await emailProfile(auth, db);
+      onLoginSuccess?.(profile);
+    } catch (error) {
+      if (signedIn) await signOut(auth).catch(() => console.warn('Sign-out failed'));
+      const message = {
+        'auth/network-request-failed': 'Check your internet connection and try again.',
+        'auth/too-many-requests': 'Too many attempts. Please wait before trying again.',
+        unavailable: 'The account service is unavailable. Please try again shortly.',
+        'permission-denied': 'Your login was verified, but access to the portal was denied. Contact your administrator.'
+      }[error.code];
+      alert(message || (signedIn
+        ? 'Your login was verified. Ask your administrator to check your role and active account link.'
+        : 'Unable to sign in. Check your email and password.'));
+    } finally {
+      setIsLoading(false);
     }
 
   };

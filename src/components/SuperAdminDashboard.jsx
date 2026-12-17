@@ -85,7 +85,8 @@ import {
   RotateCcw,
   IndianRupee
 } from 'lucide-react';
-import { db } from '../firebase';
+import { db, auth } from '../firebase';
+import { savePartner, publicCompany } from '../utils/companyAccess';
 import { collection, doc, updateDoc, onSnapshot, addDoc, setDoc, deleteDoc, getDocs, getDoc, serverTimestamp } from 'firebase/firestore';
 import { uploadToBunny, uploadToBunnyStream, normalizeBunnyUrl, resolveBunnyVideoUrl } from '../utils/bunny';
 import { createBackup, restoreBackup } from '../utils/backupRestore';
@@ -289,69 +290,16 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
   const [newGuidance, setNewGuidance] = useState({ title: '', mentor: '', category: 'Interview Prep', link: '', description: '', status: 'Active' });
 
   // ── Career Guidance Hiring Partner Companies State ──
-  const defaultPartnerCompanies = [
-    {
-      id: 'comp-1',
-      name: 'HDFC Bank',
-      industry: 'Banking',
-      email: 'recruiter@hdfcbank.com',
-      password: 'Hdfc@2026',
-      location: 'Mumbai, Maharashtra',
-      contactPerson: 'Suresh Patil (Head of Talent Acquisition)',
-      phone: '9876543210',
-      targetCourse: 'banking course',
-      description: 'Leading private sector bank hiring for Probationary Officers and Customer Service roles.',
-      candidatesCount: 2,
-      status: 'Active'
-    },
-    {
-      id: 'comp-2',
-      name: 'Bajaj Finance Ltd',
-      industry: 'Finance',
-      email: 'hiring@bajajfinance.in',
-      password: 'Bajaj@2026',
-      location: 'Pune, Maharashtra',
-      contactPerson: 'Neha Sharma (Senior Recruiter)',
-      phone: '9822012345',
-      targetCourse: 'banking course',
-      description: 'Non-banking financial company hiring credit analysts and branch relationship managers.',
-      candidatesCount: 2,
-      status: 'Active'
-    },
-    {
-      id: 'comp-3',
-      name: 'Tata Consultancy Services (TCS)',
-      industry: 'IT',
-      email: 'campus@tcs.com',
-      password: 'Tcs@2026',
-      location: 'Pune / Mumbai',
-      contactPerson: 'Rajesh Mehta (Campus Hiring Lead)',
-      phone: '9811122233',
-      targetCourse: 'IT & Software Development',
-      description: 'Global IT service provider hiring web development and software engineering freshers.',
-      candidatesCount: 1,
-      status: 'Active'
-    }
-  ];
 
   const [careerSubTab, setCareerSubTab] = useState('students'); // 'students' | 'companies'
   const [companyFilterIndustry, setCompanyFilterIndustry] = useState('All');
-  const [companiesList, setCompaniesList] = useState(() => {
-    try {
-      const raw = localStorage.getItem('bharatam_recruiter_companies');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {
-      console.warn("Error parsing bharatam_recruiter_companies", e);
-    }
-    return defaultPartnerCompanies;
-  });
+  const [companiesList, setCompaniesList] = useState([]);
 
   const [isAddCompanyOpen, setIsAddCompanyOpen] = useState(false);
   const [editingCompanyId, setEditingCompanyId] = useState(null);
-  const [showCompanyPasswordMap, setShowCompanyPasswordMap] = useState({});
+  const [savingCompany, setSavingCompany] = useState(false);
+  const editingPartner = companiesList.find(company => company.id === editingCompanyId);
+  const accountLinked = Boolean(editingPartner?.authUid);
   const [companyCopiedId, setCompanyCopiedId] = useState(null);
 
   const initialCompanyFormData = {
@@ -382,14 +330,6 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
   };
   const [companyFormData, setCompanyFormData] = useState(initialCompanyFormData);
 
-  // Sync companies to localStorage whenever they change
-  useEffect(() => {
-    try {
-      localStorage.setItem('bharatam_recruiter_companies', JSON.stringify(companiesList));
-    } catch (e) {
-      console.warn("Error writing bharatam_recruiter_companies", e);
-    }
-  }, [companiesList]);
 
   // Check if user is super admin
   const isSuperAdmin = user?.role === 'superadmin' || user?.role === 'super_admin' || user?.isSuperAdmin === true;
@@ -960,16 +900,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
     });
 
     const unsubscribePartnerCompanies = onSnapshot(collection(db, "bharatam_partner_companies"), (snapshot) => {
-      if (!snapshot.empty) {
-        const firestoreCompanies = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        const merged = [...firestoreCompanies];
-        defaultPartnerCompanies.forEach(def => {
-          if (!merged.some(c => (c.email || '').toLowerCase() === def.email.toLowerCase())) {
-            merged.push(def);
-          }
-        });
-        setCompaniesList(merged);
-      }
+      setCompaniesList(snapshot.docs.map(publicCompany));
     }, (err) => {
       console.warn('Error fetching partner companies from Firestore:', err);
     });
@@ -4163,7 +4094,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
       name: company.name || '',
       logoUrl: company.logoUrl || '',
       email: company.email || '',
-      password: company.password || '',
+      password: '',
       website: company.website || '',
       location: company.location || '',
       description: company.description || '',
@@ -4251,104 +4182,62 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
   };
 
   const handleResetCompanyForm = () => {
-    setCompanyFormData(initialCompanyFormData);
+    if (editingPartner) handleOpenEditCompanyModal(editingPartner);
+    else setCompanyFormData(initialCompanyFormData);
   };
 
   const handleSaveCompanySubmit = async (e) => {
-    e?.preventDefault();
-
-    const companyName = (companyFormData.name || '').trim();
-    if (!companyName) {
-      alert("Please enter a Company Name.");
+    e.preventDefault();
+    if (savingCompany) return;
+    if (editingCompanyId && !editingPartner) {
+      alert('Company details changed. Reopen the company and try again.');
       return;
     }
-
-    // Auto-generate fallback email if not provided
-    let companyEmail = (companyFormData.email || '').trim();
-    if (!companyEmail) {
-      const slug = companyName.toLowerCase().replace(/[^a-z0-9]/g, '');
-      companyEmail = `recruiter@${slug || 'partner'}.com`;
+    setSavingCompany(true);
+    try {
+      await savePartner(auth, db, companyFormData, editingPartner);
+      setCareerSubTab('companies');
+      setCompanyFilterIndustry('All');
+      setCompanyFormData(initialCompanyFormData);
+      setIsAddCompanyOpen(false);
+      setEditingCompanyId(null);
+      alert(accountLinked ? 'Company updated.' : 'Company login created. Use the email and password entered in the form.');
+    } catch (error) {
+      const message = {
+        'auth/email-already-in-use': 'This email already has a Firebase account. Contact the administrator to verify the account link.',
+        'auth/weak-password': 'Choose a stronger password.',
+        'permission-denied': 'Company changes were denied. Check the project access rules.'
+      }[error.code];
+      alert(message || 'Could not save this company. Check the login details and connection.');
+    } finally {
+      setSavingCompany(false);
     }
-
-    // Auto-generate fallback password if not provided
-    let finalPassword = (companyFormData.password || '').trim();
-    if (!finalPassword) {
-      const randomNum = Math.floor(1000 + Math.random() * 9000);
-      finalPassword = `Company@${randomNum}`;
-    }
-
-    const preparedCompany = {
-      ...companyFormData,
-      name: companyName,
-      email: companyEmail,
-      password: finalPassword,
-      website: (companyFormData.website || '').trim(),
-      candidatesCount: companyFormData.candidatesCount || 2,
-      updatedAt: new Date().toISOString()
-    };
-
-    if (editingCompanyId) {
-      setCompaniesList(prev => prev.map(c => c.id === editingCompanyId ? { ...c, ...preparedCompany } : c));
-      try {
-        await setDoc(doc(db, "bharatam_partner_companies", editingCompanyId), preparedCompany, { merge: true });
-      } catch (err) {
-        console.warn("Firestore company update warning:", err);
-      }
-      alert(`Company "${companyName}" updated successfully!`);
-    } else {
-      const newId = `comp-${Date.now()}`;
-      const newComp = {
-        id: newId,
-        ...preparedCompany
-      };
-      setCompaniesList(prev => [newComp, ...prev]);
-      try {
-        await setDoc(doc(db, "bharatam_partner_companies", newId), newComp);
-      } catch (err) {
-        console.warn("Firestore company save warning:", err);
-      }
-      alert(`New hiring partner company "${companyName}" created successfully!\n\nEmail: ${companyEmail}\nPassword: ${finalPassword}`);
-    }
-
-    // Immediately switch to the companies view so the new company is visible on screen!
-    setCareerSubTab('companies');
-    setCompanyFilterIndustry('All');
-    setIsAddCompanyOpen(false);
-    setEditingCompanyId(null);
   };
 
   const handleDeleteCompany = async (companyId, companyName) => {
     if (window.confirm(`Are you sure you want to remove "${companyName}" from hiring partners?`)) {
-      setCompaniesList(prev => prev.filter(c => c.id !== companyId));
       try {
         await deleteDoc(doc(db, "bharatam_partner_companies", companyId));
       } catch (err) {
-        console.warn("Firestore delete warning:", err);
+        alert('Could not remove this company. Check your connection and permissions.');
+        return;
       }
       alert(`Company "${companyName}" removed.`);
     }
   };
 
-  const handleCopyCompanyCredentials = (company) => {
-    const credText = `🏢 Company: ${company.name}\n🌐 Domain: ${company.industry}\n📧 Login Email: ${company.email}\n🔑 Password: ${company.password}\n🔗 Portal: Bharatam Recruiter Portal`;
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(credText).then(() => {
-        setCompanyCopiedId(company.id);
-        setTimeout(() => setCompanyCopiedId(null), 2500);
-        alert(`Credentials for ${company.name} copied to clipboard!\n\nEmail: ${company.email}\nPassword: ${company.password}\n\nYou can share these with their HR.`);
-      }).catch(() => {
-        alert(`Credentials for ${company.name}:\n\nEmail: ${company.email}\nPassword: ${company.password}`);
-      });
-    } else {
-      alert(`Credentials for ${company.name}:\n\nEmail: ${company.email}\nPassword: ${company.password}`);
+  const handleCopyCompanyCredentials = async (company) => {
+    try {
+      await navigator.clipboard.writeText(company.email);
+      setCompanyCopiedId(company.id);
+      setTimeout(() => setCompanyCopiedId(null), 2000);
+    } catch {
+      alert(company.email);
     }
   };
 
   const handleGeneratePassword = () => {
-    const randomNum = Math.floor(1000 + Math.random() * 9000);
-    const prefixes = ['Hiring', 'Partner', 'Recruit', 'Portal', 'Bharatam'];
-    const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
-    const generated = `${prefix}@${randomNum}`;
+    const generated = 'Ba!' + crypto.randomUUID().replaceAll('-', '').slice(0, 16) + '7';
     setCompanyFormData(prev => ({ ...prev, password: generated }));
   };
 
@@ -8999,7 +8888,6 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                         return (
                           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                             {filtered.map(company => {
-                              const isPwVisible = !!showCompanyPasswordMap[company.id];
                               const isBanking = (company.industry || '').toLowerCase() === 'banking';
                               const isFinance = (company.industry || '').toLowerCase() === 'finance';
                               const isIT = (company.industry || '').toLowerCase() === 'it' || (company.industry || '').toLowerCase().includes('tech');
@@ -9050,10 +8938,10 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                                       <button
                                         onClick={() => handleCopyCompanyCredentials(company)}
                                         className="text-[11px] font-black text-orange-600 hover:text-orange-700 flex items-center gap-1 cursor-pointer bg-white px-2 py-0.5 rounded-lg border border-orange-200 shadow-2xs hover:bg-orange-50"
-                                        title="Copy Email & Password to Clipboard"
+                                        title="Copy login email"
                                       >
                                         <Copy className="w-3 h-3" />
-                                        <span>{companyCopiedId === company.id ? 'Copied!' : 'Copy Both'}</span>
+                                        <span>{companyCopiedId === company.id ? 'Copied!' : 'Copy email'}</span>
                                       </button>
                                     </div>
 
@@ -9080,27 +8968,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                                       <div className="flex items-center gap-2 text-slate-500">
                                         <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                         <span className="font-mono font-bold text-slate-800">
-                                          {isPwVisible ? company.password : '••••••••••••'}
+                                          {company.authUid ? 'Managed by Firebase' : 'Edit to set up login'}
                                         </span>
-                                      </div>
-                                      <div className="flex items-center gap-1">
-                                        <button
-                                          onClick={() => setShowCompanyPasswordMap(prev => ({ ...prev, [company.id]: !prev[company.id] }))}
-                                          className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
-                                          title={isPwVisible ? 'Hide Password' : 'Show Password'}
-                                        >
-                                          <Eye className="w-3.5 h-3.5" />
-                                        </button>
-                                        <button
-                                          onClick={() => {
-                                            navigator.clipboard?.writeText(company.password);
-                                            alert(`Password copied for ${company.name}`);
-                                          }}
-                                          className="text-slate-400 hover:text-orange-500 p-1 cursor-pointer"
-                                          title="Copy Password"
-                                        >
-                                          <Copy className="w-3 h-3" />
-                                        </button>
                                       </div>
                                     </div>
                                   </div>
@@ -9137,7 +9006,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                                       <button
                                         onClick={() => handleOpenEditCompanyModal(company)}
                                         className="p-2 text-slate-600 hover:text-orange-600 hover:bg-orange-50 rounded-xl transition-all cursor-pointer"
-                                        title="Edit Company Details & Password"
+                                        title="Edit Company Details"
                                       >
                                         <Pencil className="w-4 h-4" />
                                       </button>
@@ -12417,7 +12286,11 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                     </div>
                   </div>
                   <button
-                    onClick={() => setIsAddCompanyOpen(false)}
+                    disabled={savingCompany}
+                    onClick={() => {
+                      setCompanyFormData(initialCompanyFormData);
+                      setIsAddCompanyOpen(false);
+                    }}
                     className="p-2.5 text-slate-400 hover:text-slate-700 rounded-2xl hover:bg-slate-100 transition-colors cursor-pointer"
                   >
                     <X className="w-6 h-6" />
@@ -12483,6 +12356,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                             <input
                               type="email"
                               required
+                              readOnly={accountLinked}
                               placeholder="Enter company email"
                               value={companyFormData.email}
                               onChange={e => setCompanyFormData(prev => ({ ...prev, email: e.target.value }))}
@@ -12494,10 +12368,11 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                         <div>
                           <div className="flex items-center justify-between mb-1.5">
                             <label className="text-xs font-black text-slate-800">
-                              Company Password <span className="text-slate-400 font-bold text-[11px]">(Auto-generated if blank)</span>
+                              Company Password <span className="text-slate-400 font-bold text-[11px]">{accountLinked ? '(Managed by Firebase)' : '(Save securely before submitting)'}</span>
                             </label>
                             <button
                               type="button"
+                              disabled={accountLinked}
                               onClick={handleGeneratePassword}
                               className="text-[11px] font-black text-orange-600 hover:text-orange-700 underline cursor-pointer"
                             >
@@ -12508,7 +12383,11 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                             <Lock className="w-4 h-4 text-slate-400 shrink-0" />
                             <input
                               type="text"
-                              placeholder="Create or generate password"
+                              disabled={accountLinked}
+                              required={!accountLinked}
+                              minLength={8}
+                              autoComplete="new-password"
+                              placeholder={accountLinked ? 'Password unchanged' : 'Create or generate password'}
                               value={companyFormData.password}
                               onChange={e => setCompanyFormData(prev => ({ ...prev, password: e.target.value }))}
                               className="w-full bg-transparent text-xs font-mono font-bold text-slate-800 outline-none placeholder:text-slate-400 placeholder:font-normal"
@@ -12591,6 +12470,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                       <div className="flex items-center gap-3 pt-4 border-t border-slate-100">
                         <button
                           type="submit"
+                          disabled={savingCompany}
                           className="flex items-center justify-center gap-2 px-6 py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 active:scale-95 text-white rounded-2xl text-xs font-black shadow-lg shadow-orange-500/25 transition-all cursor-pointer"
                         >
                           <Send className="w-4 h-4" />

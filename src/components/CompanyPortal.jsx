@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { collection, doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, setDoc, updateDoc, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase.js';
 import {
   Building2,
@@ -74,24 +74,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
       .trim();
   };
 
-  // Read current company data from user or stored recruiter companies
-  const rawStoredCompany = (() => {
-    try {
-      const raw = localStorage.getItem('bharatam_recruiter_companies');
-      if (raw) {
-        const list = JSON.parse(raw);
-        const found = list.find(c => 
-          (c.email || '').toLowerCase().trim() === (user?.email || '').toLowerCase().trim() ||
-          (c.id && c.id === user?.companyData?.id) ||
-          (c.name && c.name.toLowerCase() === (user?.companyData?.name || '').toLowerCase())
-        );
-        if (found) return found;
-      }
-    } catch (e) {
-      console.warn("Could not parse recruiter companies", e);
-    }
-    return user?.companyData || null;
-  })();
+  const rawStoredCompany = user.companyData;
 
   const rawIndustry = (rawStoredCompany?.industry || user?.industry || 'IT / Software').toLowerCase();
   const isBanking = rawIndustry.includes('bank');
@@ -469,8 +452,6 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
     alert('New Job Opening successfully posted!');
   };
 
-  const [candidateStatuses, setCandidateStatuses] = useState({});
-
   // Standard Recruitment & Hiring Process Stages
   const HIRING_PIPELINE_STAGES = [
     { step: 1, key: 'Applied', label: '1. Applied', sub: 'Application Received' },
@@ -492,72 +473,19 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
   const getStudentCompletedCourses = candidate =>
     Array.isArray(candidate?.completedCourses) ? candidate.completedCourses : [];
 
-  // Real candidate applications from localStorage & Firestore with verified student records
-  const [candidatesList, setCandidatesList] = useState(() => {
-    try {
-      const stored = localStorage.getItem('bharatam_job_applications');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const matching = parsed.filter(c => 
-            !c.companyId || 
-            c.companyId === companyData.id || 
-            (c.companyName && c.companyName.toLowerCase() === companyData.name.toLowerCase())
-          );
-          if (matching.length > 0) {
-            return matching.map(c => ({
-              ...c,
-              completedCourses: getStudentCompletedCourses(c)
-            }));
-          }
-        }
-      }
-      return [];
-    } catch (e) {
-      console.warn("Could not read real job applications", e);
-      return [];
-    }
-  });
-
-  // Real-time synchronization with Firestore collection bharatam_job_applications
+  const [candidatesList, setCandidatesList] = useState([]);
   useEffect(() => {
-    if (!db) return;
-    try {
-      const unsub = onSnapshot(collection(db, "bharatam_job_applications"), (snapshot) => {
-        if (!snapshot.empty) {
-          const cloudApplications = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-          // Filter for current company
-          const companyApplications = cloudApplications.filter(c =>
-            !c.companyId || 
-            c.companyId === companyData.id || 
-            (c.companyName && c.companyName.toLowerCase() === companyData.name.toLowerCase())
-          );
-          if (companyApplications.length > 0) {
-            setCandidatesList(prev => {
-              // Merge local and cloud without duplicates
-              const map = new Map();
-              companyApplications.forEach(app => map.set(app.id, {
-                ...app,
-                completedCourses: getStudentCompletedCourses(app)
-              }));
-              prev.forEach(app => {
-                if (!map.has(app.id)) map.set(app.id, {
-                  ...app,
-                  completedCourses: getStudentCompletedCourses(app)
-                });
-              });
-              return Array.from(map.values());
-            });
-          }
-        }
-      }, (err) => {
-        console.warn("Could not fetch cloud job applications:", err);
-      });
-      return () => unsub();
-    } catch (e) {
-      console.warn("Failed to subscribe to bharatam_job_applications", e);
-    }
-  }, [companyData.id, companyData.name]);
+    const applications = query(collection(db, 'bharatam_job_applications'), where('companyId', '==', companyData.id));
+    return onSnapshot(applications, snapshot => {
+      setCandidatesList(snapshot.docs.map(item => {
+        const candidate = item.data();
+        return { ...candidate, id: item.id, completedCourses: getStudentCompletedCourses(candidate) };
+      }));
+    }, error => {
+      setCandidatesList([]);
+      console.warn('Could not load company applications:', error.code);
+    });
+  }, [companyData.id]);
 
   const filteredCandidates = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
@@ -568,52 +496,27 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
         (c.email || '').toLowerCase().includes(q) ||
         (c.completedCourse?.title || '').toLowerCase().includes(q);
       if (!matchSearch) return false;
-      const st = candidateStatuses[c.id] || c.status || 'Under Review';
+      const st = c.status || 'Under Review';
       if (candidateFilter === 'All') return true;
       return st.toLowerCase() === candidateFilter.toLowerCase();
     });
-  }, [candidatesList, searchQuery, candidateFilter, candidateStatuses]);
+  }, [candidatesList, searchQuery, candidateFilter]);
 
   // Update candidate stage in recruitment process
   const handleUpdateCandidateStage = async (candidateId, status, stageLabel) => {
-    setCandidatesList(prev => prev.map(c => {
-      if (c.id === candidateId) {
-        return {
-          ...c,
-          status,
-          currentStage: stageLabel || status
-        };
-      }
-      return c;
-    }));
-    setCandidateStatuses(prev => ({ ...prev, [candidateId]: status }));
-
     try {
-      const allStored = JSON.parse(localStorage.getItem('bharatam_job_applications') || '[]');
-      const updatedAll = allStored.map(c => c.id === candidateId ? {
-        ...c,
-        status,
-        currentStage: stageLabel || status
-      } : c);
-      localStorage.setItem('bharatam_job_applications', JSON.stringify(updatedAll));
-    } catch (e) {
-      console.warn("Storage update failed", e);
-    }
-
-    if (db) {
-      try {
-        await setDoc(doc(db, "bharatam_job_applications", candidateId), {
-          status,
-          currentStage: stageLabel || status
-        }, { merge: true });
-      } catch (dbErr) {
-        console.warn("Firestore update warning:", dbErr);
-      }
+      await updateDoc(doc(db, 'bharatam_job_applications', candidateId), {
+        status, currentStage: stageLabel || status
+      });
+      return true;
+    } catch {
+      alert('Could not update the application. Check company access and try again.');
+      return false;
     }
   };
 
-  const handleUpdateStatus = (candidateId, status) => {
-    handleUpdateCandidateStage(candidateId, status);
+  const handleUpdateStatus = async (candidateId, status) => {
+    if (!await handleUpdateCandidateStage(candidateId, status)) return;
     alert(`Candidate status updated to "${status}"!`);
   };
 
@@ -643,9 +546,9 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
     setIsSubmittingApplication(true);
     try {
       const newApplicant = {
-        id: `appl-${Date.now()}`,
-        companyId: applyModalJob?.companyId || companyData.id,
-        companyName: applyModalJob?.company || companyData.name,
+        id: `appl-${crypto.randomUUID()}`,
+        companyId: companyData.id,
+        companyName: companyData.name,
         jobTitle: applyModalJob?.title || 'Software Developer',
         studentName: applicantForm.name.trim(),
         studentId: `std_${applicantForm.name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5)}_${Math.floor(100 + Math.random() * 900)}`,
@@ -659,22 +562,11 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
         submittedOn: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
       };
 
-      const updated = [newApplicant, ...candidatesList];
-      setCandidatesList(updated);
       try {
-        const allStored = JSON.parse(localStorage.getItem('bharatam_job_applications') || '[]');
-        const filtered = allStored.filter(a => a.id !== newApplicant.id);
-        localStorage.setItem('bharatam_job_applications', JSON.stringify([newApplicant, ...filtered]));
-      } catch (err) {
-        console.warn("Could not save application to storage", err);
-      }
-
-      if (db) {
-        try {
-          await setDoc(doc(db, "bharatam_job_applications", newApplicant.id), newApplicant);
-        } catch (dbErr) {
-          console.warn("Firestore application save warning:", dbErr);
-        }
+        await setDoc(doc(db, "bharatam_job_applications", newApplicant.id), newApplicant);
+      } catch {
+        alert('Could not save this application. Check company access and try again.');
+        return;
       }
 
       alert(`Application submitted successfully for "${applyModalJob?.title}" at ${applyModalJob?.company}!\n\nThis application has been recorded and is now visible to both the Company Recruiter and the Admin.`);
@@ -685,19 +577,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
     }
   };
 
-  // Real registered companies from admin panel
-  const allRegisteredCompanies = useMemo(() => {
-    try {
-      const raw = localStorage.getItem('bharatam_recruiter_companies');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {
-      console.warn("Could not read companies", e);
-    }
-    return [companyData];
-  }, [companyData]);
+  const allRegisteredCompanies = [companyData];
 
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-800 font-sans pb-24 selection:bg-orange-100 selection:text-orange-700">
@@ -1557,7 +1437,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {filteredCandidates.map(cand => {
-                  const currentStatus = candidateStatuses[cand.id] || cand.status || 'Under Review';
+                  const currentStatus = cand.status || 'Under Review';
                   return (
                     <div
                       key={cand.id}
@@ -1883,7 +1763,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
                   );
                   const activeApplicantsList = currentJobApplicants.length > 0 ? currentJobApplicants : candidatesList;
 
-                  const getRawStatus = (c) => candidateStatuses[c.id] || c.status || 'Under Review';
+                  const getRawStatus = (c) => c.status || 'Under Review';
                   const getPipelineStageKey = (c) => {
                     const st = getRawStatus(c);
                     return st === 'Pending' ? 'Applied' : st;
@@ -2890,7 +2770,7 @@ ${studentCourses.map((crs, i) => `${i + 1}. ${typeof crs === 'string' ? crs : cr
 -----------------------------------------------------
 • Rating:       ${previewResumeStudent.rating ?? '—'} / 5
 • Review Notes: ${previewResumeStudent.reviewNotes || 'No assessment recorded.'}
-• Current Stage:${candidateStatuses[previewResumeStudent.id] || previewResumeStudent.status || 'Under Review'}
+• Current Stage:${candidatesList.find(c => c.id === previewResumeStudent.id)?.status || previewResumeStudent.status || 'Under Review'}
 =====================================================`;
 
             const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });

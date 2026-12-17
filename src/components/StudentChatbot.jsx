@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { MessageSquare, X, Send, User, Phone, CheckCircle, HelpCircle, ArrowRight, CornerDownRight, Bot } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { db } from '../firebase';
-import { collection, addDoc, onSnapshot, getDocs, doc, query, where, limit, updateDoc } from 'firebase/firestore';
+import { collection, addDoc, onSnapshot, getDocs, doc, query, where, or, increment, updateDoc } from 'firebase/firestore';
 import { displayDate } from '../utils/displayData';
 
 const DEFAULT_FAQS = [
@@ -111,13 +111,23 @@ export default function StudentChatbot({ user }) {
         console.warn('Could not load ' + name, error);
         setItems([]);
       });
-    const stopCourses = watch('bharatam_courses', setCourses);
+    const stopCourses = watch('bharatam_courses', records => {
+      const catalog = records.map(course => ({
+        ...course,
+        title: course.courseName || course.title,
+        price: course.oneTimePrice ?? course.price
+      }));
+      setCourses(catalog);
+      const instructors = new Map();
+      for (const course of catalog) {
+        if (course.trainerName) instructors.set(course.trainerId || course.trainerName, course.trainerName);
+      }
+      setTrainers([...instructors.values()]);
+    }, or(where('approvalStatus', '==', 'approved'), where('status', '==', 'Approved')));
     const stopAds = watch('advertisements', setAds);
-    const stopTrainers = watch('bharatam_users', setTrainers, where('role', 'in', ['trainer', 'staff']));
     return () => {
       stopCourses();
       stopAds();
-      stopTrainers();
     };
   }, [isOpen]);
 
@@ -474,7 +484,7 @@ export default function StudentChatbot({ user }) {
         );
       } else {
         const trainersList = "👨‍🏫 **Meet Our Certified Instructors**:\n\n" + 
-          trainers.map((t, idx) => `${idx + 1}. **${t.fullName}**\n📧 Contact: ${t.email || 'Verified Partner'}`).join('\n\n');
+          trainers.map((name, idx) => `${idx + 1}. **${name}**`).join('\n\n');
         
         replyWithTyping(trainersList, ["Back to Main Menu", "Talk to a Human"]);
       }
@@ -546,7 +556,7 @@ export default function StudentChatbot({ user }) {
       if (faq.id) {
         try {
           updateDoc(doc(db, "bharatam_faqs", faq.id), {
-            clicks: (faq.clicks || 0) + 1
+            clicks: increment(1)
           }).catch(err => console.warn("Failed to increment FAQ click:", err));
         } catch (err) {
           console.warn("Failed to increment FAQ click:", err);
@@ -654,7 +664,7 @@ export default function StudentChatbot({ user }) {
       if (matchedFaq.id) {
         try {
           updateDoc(doc(db, "bharatam_faqs", matchedFaq.id), {
-            clicks: (matchedFaq.clicks || 0) + 1
+            clicks: increment(1)
           }).catch(err => console.warn("Failed to increment FAQ click:", err));
         } catch (err) {
           console.warn("Failed to increment FAQ click:", err);

@@ -7,19 +7,20 @@ service cloud.firestore {
       return request.auth != null;
     }
     
-    // Helper function to check if user is super admin
+    function myProfile() {
+      return get(/databases/$(database)/documents/bharatam_users/$(request.auth.uid)).data;
+    }
+
     function isSuperAdmin() {
-      return isAuthenticated() && 
-             (get(/databases/$(database)/documents/bharatam_users/$(request.auth.uid)).data.role == 'superadmin' ||
-              get(/databases/$(database)/documents/bharatam_users/$(request.auth.uid)).data.role == 'super_admin' ||
-              get(/databases/$(database)/documents/bharatam_users/$(request.auth.uid)).data.isSuperAdmin == true);
+      return isAuthenticated() && myProfile().get('isBlocked', false) == false &&
+        (myProfile().role in ['superadmin', 'super_admin'] ||
+          myProfile().get('isSuperAdmin', false) == true);
     }
     
     // Helper function to check if user is trainer/staff
     function isTrainer() {
-      return isAuthenticated() && 
-             (get(/databases/$(database)/documents/bharatam_users/$(request.auth.uid)).data.role == 'trainer' ||
-              get(/databases/$(database)/documents/bharatam_users/$(request.auth.uid)).data.role == 'staff');
+      return isAuthenticated() && myProfile().get('isBlocked', false) == false &&
+        myProfile().role in ['trainer', 'staff'];
     }
     
     // Users collection
@@ -28,72 +29,141 @@ service cloud.firestore {
       allow read: if isAuthenticated() && request.auth.uid == userId;
       // Allow super admin to read all users
       allow read: if isSuperAdmin();
-      // Allow users to create and update their own profile
-      allow create, update: if isAuthenticated() && request.auth.uid == userId;
-      // Allow super admin to update any user
+      allow create: if isAuthenticated() && request.auth.uid == userId &&
+        request.resource.data.uid == userId && request.resource.data.role == 'trainer' &&
+        request.resource.data.isBlocked == false &&
+        !request.resource.data.keys().hasAny(['isSuperAdmin', 'companyId', 'authUid', 'password']) &&
+        request.auth.token.phone_number == '+91' + request.resource.data.phoneNumber;
+      allow create: if isSuperAdmin() && request.resource.data.role == 'company' &&
+        request.resource.data.uid == userId && request.resource.data.isBlocked == false &&
+        !request.resource.data.keys().hasAny(['password', 'isSuperAdmin']) &&
+        getAfter(/databases/$(database)/documents/bharatam_partner_companies/$(request.resource.data.companyId)).data.authUid == userId;
+      allow update: if isAuthenticated() && request.auth.uid == userId &&
+        resource.data.get('isBlocked', false) == false &&
+        !request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['uid', 'role', 'isSuperAdmin', 'companyId', 'authUid', 'isBlocked', 'password']);
       allow update: if isSuperAdmin();
     }
+
+    function linkedRecruiter(companyId) {
+      return isAuthenticated() && myProfile().role in ['company', 'recruiter'] &&
+        myProfile().uid == request.auth.uid && myProfile().companyId == companyId &&
+        myProfile().get('isBlocked', false) == false;
+    }
+
+    function enabledPartner(company) {
+      return company.authUid == request.auth.uid && company.status == 'Active' &&
+        company.get('isBlocked', false) == false && !company.keys().hasAny(['password']) &&
+        company.email == request.auth.token.email;
+    }
+
+    function managesApplications(companyId) {
+      return linkedRecruiter(companyId) &&
+        enabledPartner(get(/databases/$(database)/documents/bharatam_partner_companies/$(companyId)).data);
+    }
+
+    match /bharatam_partner_companies/{companyId} {
+      allow read, delete: if isSuperAdmin();
+      allow get: if linkedRecruiter(companyId) && enabledPartner(resource.data);
+      allow create, update: if isSuperAdmin() &&
+        !request.resource.data.keys().hasAny(['password']) &&
+        request.resource.data.id == companyId &&
+        getAfter(/databases/$(database)/documents/bharatam_users/$(request.resource.data.authUid)).data.companyId == companyId;
+    }
+
+    match /bharatam_job_applications/{applicationId} {
+      allow read, write: if isSuperAdmin();
+      allow read: if managesApplications(resource.data.companyId);
+      allow create: if managesApplications(request.resource.data.companyId) &&
+        request.resource.data.id == applicationId && request.resource.data.status == 'Pending' &&
+        request.resource.data.keys().hasOnly(['id','companyId','companyName','jobTitle',
+          'studentName','studentId','email','phone','qualification','percentage',
+          'experience','resume','status','submittedOn']);
+      allow update: if managesApplications(resource.data.companyId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','currentStage']) &&
+        request.resource.data.status in ['Shortlisted','Interview Scheduled','Hired'] &&
+        request.resource.data.currentStage is string;
+    }
     
-    // Courses collection
+    // The dashboard maintains these collections. Each grant applies only to
+    // top-level documents in this explicit list.
+    match /{group}/{recordId} {
+      allow read, write: if group in [
+        'learners', 'bharatam_tags', 'bharatam_settings', 'bharatam_reviews',
+        'bharatam_webinars', 'bharatam_subscriptions', 'bharatam_career_guidance',
+        'purchases', 'orders', 'payments', 'enrollments', 'payouts',
+        'trainer_wallets', 'bharatam_withdrawal_requests'
+      ] && isSuperAdmin();
+    }
+
+    match /bharatam_audit_logs/{logId} {
+      allow read, create: if isSuperAdmin();
+    }
+
+    match /bharatam_settings/{setting} {
+      allow get: if setting in ['global', 'policies'] && isTrainer();
+    }
+
+    function ownTrainerRecord() {
+      return isTrainer() && resource.data.trainerId == request.auth.uid;
+    }
+
+    match /bharatam_reviews/{reviewId} {
+      allow read: if ownTrainerRecord();
+      allow update: if ownTrainerRecord() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reply', 'repliedAt']) &&
+        request.resource.data.reply is string && request.resource.data.reply.size() > 0 &&
+        request.resource.data.repliedAt == request.time;
+    }
+
     match /bharatam_courses/{courseId} {
-      // Allow anyone to read approved courses
-      allow read: if resource.data.status == 'Approved' || resource.data.approvalStatus == 'approved';
-      // Allow trainers to read their own courses (any status)
-      allow read: if isAuthenticated() && resource.data.trainerId == request.auth.uid;
-      // Allow super admin to read all courses
-      allow read: if isSuperAdmin();
-      
-      // Allow trainers to create courses
-      allow create: if isAuthenticated() && 
-                       (isTrainer() || isSuperAdmin()) &&
-                       request.resource.data.trainerId == request.auth.uid;
-      
-      // Allow trainers to update their own courses
-      allow update: if isAuthenticated() && 
-                       resource.data.trainerId == request.auth.uid;
-      
-      // Allow super admin to update any course
-      allow update: if isSuperAdmin();
-      
-      // Allow trainers to delete their own courses
-      allow delete: if isAuthenticated() && resource.data.trainerId == request.auth.uid;
-      
-      // Allow super admin to delete any course
-      allow delete: if isSuperAdmin();
-      
-      // Videos subcollection
-      match /videos/{videoId} {
-        allow read: if true; // Same as parent course permissions
-        allow write: if isAuthenticated() && 
-                        (get(/databases/$(database)/documents/bharatam_courses/$(courseId)).data.trainerId == request.auth.uid ||
-                         isSuperAdmin());
+      function unpublished(data) {
+        return data.get('approvalStatus', 'draft') in ['draft', 'pending'] &&
+          data.get('status', 'Draft') in ['Draft', 'Pending Review', 'pending', 'Pending'] &&
+          data.get('isApproved', false) == false &&
+          data.get('approvedAt', null) == null;
       }
-      
-      // PDFs subcollection
-      match /pdfs/{pdfId} {
-        allow read: if true; // Same as parent course permissions
-        allow write: if isAuthenticated() && 
-                        (get(/databases/$(database)/documents/bharatam_courses/$(courseId)).data.trainerId == request.auth.uid ||
-                         isSuperAdmin());
-      }
-      
-      // PDF subcollection (alternate spelling)
-      match /pdf/{pdfId} {
-        allow read: if true;
-        allow write: if isAuthenticated() && 
-                        (get(/databases/$(database)/documents/bharatam_courses/$(courseId)).data.trainerId == request.auth.uid ||
-                         isSuperAdmin());
-      }
-      
-      // Images subcollection
-      match /images/{imageId} {
-        allow read: if true;
-        allow write: if isAuthenticated() && 
-                        (get(/databases/$(database)/documents/bharatam_courses/$(courseId)).data.trainerId == request.auth.uid ||
-                         isSuperAdmin());
+
+      allow read: if isSuperAdmin() || ownTrainerRecord() ||
+        resource.data.approvalStatus == 'approved' || resource.data.status == 'Approved';
+      allow create: if isSuperAdmin() ||
+        (isTrainer() && request.resource.data.trainerId == request.auth.uid &&
+         unpublished(request.resource.data) &&
+         request.resource.data.get('contentApprovalStatus', 'pending') == 'pending');
+      allow update: if isSuperAdmin() || (ownTrainerRecord() &&
+        request.resource.data.trainerId == resource.data.trainerId &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['commission', 'approvedAt', 'approvedBy']) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvalStatus', 'status', 'isApproved']) ||
+         (request.resource.data.approvalStatus == 'pending' && request.resource.data.isApproved == false &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']))) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['contentApprovalStatus']) ||
+         request.resource.data.contentApprovalStatus == 'pending'));
+      allow delete: if isSuperAdmin() || ownTrainerRecord();
+
+      match /{kind}/{itemId} {
+        function mediaCollection() {
+          return kind in ['videos', 'pdfs', 'pdf', 'images', 'achievements'];
+        }
+        function parentCourse() {
+          return get(/databases/$(database)/documents/bharatam_courses/$(courseId)).data;
+        }
+        function ownsCourse() {
+          return isTrainer() && parentCourse().trainerId == request.auth.uid;
+        }
+        allow read: if mediaCollection() && (isSuperAdmin() || ownsCourse() ||
+          ((parentCourse().get('approvalStatus', '') == 'approved' ||
+            parentCourse().get('status', '') == 'Approved') &&
+           (resource.data.approvalStatus == 'approved' || resource.data.status == 'active')));
+        allow create: if mediaCollection() && (isSuperAdmin() ||
+          (ownsCourse() && unpublished(request.resource.data)));
+        allow update: if mediaCollection() && (isSuperAdmin() ||
+          (ownsCourse() && (unpublished(request.resource.data) ||
+           !request.resource.data.diff(resource.data).affectedKeys()
+             .hasAny(['approvalStatus', 'status', 'isApproved', 'approvedAt', 'approvedBy']))));
+        allow delete: if mediaCollection() && (isSuperAdmin() || ownsCourse());
       }
     }
-    
+
     // Categories collection
     match /bharatam_categories/{categoryId} {
       allow read: if true; // Anyone can read categories
@@ -106,55 +176,54 @@ service cloud.firestore {
       allow write: if isSuperAdmin(); // Only super admin can manage ads
     }
     
-    // Orders/Payments/Enrollments collections
-    match /orders/{orderId} {
-      allow read: if isAuthenticated() && 
-                     (resource.data.userId == request.auth.uid || 
-                      resource.data.trainerId == request.auth.uid ||
-                      isSuperAdmin());
-      allow create: if isAuthenticated();
-      allow update: if isSuperAdmin();
+    // Transaction history is visible to the customer and the assigned trainer.
+    // Only an administrator or a trusted backend can record settlement.
+    match /{history}/{entryId} {
+      allow read: if history in ['purchases', 'orders', 'payments', 'enrollments'] &&
+        (ownTrainerRecord() || (isAuthenticated() && resource.data.userId == request.auth.uid &&
+          myProfile().get('isBlocked', false) == false));
     }
-    
-    match /payments/{paymentId} {
-      allow read: if isAuthenticated() && 
-                     (resource.data.userId == request.auth.uid || 
-                      resource.data.trainerId == request.auth.uid ||
-                      isSuperAdmin());
-      allow create: if isAuthenticated();
-      allow update: if isSuperAdmin();
-    }
-    
+
     match /enrollments/{enrollmentId} {
-      allow read: if isAuthenticated() && 
-                     (resource.data.userId == request.auth.uid || 
-                      resource.data.trainerId == request.auth.uid ||
-                      isSuperAdmin());
-      allow create: if isAuthenticated();
-      allow update: if isSuperAdmin();
+      allow read: if isTrainer() &&
+        get(/databases/$(database)/documents/bharatam_courses/$(resource.data.courseId)).data.trainerId == request.auth.uid;
     }
-    
+
+    match /trainer_wallets/{trainerId} {
+      allow get: if isTrainer() && trainerId == request.auth.uid;
+    }
+
     match /payouts/{payoutId} {
-      allow read: if isAuthenticated() && 
-                     (resource.data.trainerId == request.auth.uid || isSuperAdmin());
-      allow create: if isAuthenticated() && isTrainer();
-      allow update: if isSuperAdmin();
+      allow read: if ownTrainerRecord();
     }
-    
-    // FAQs collection
+
+    match /bharatam_withdrawal_requests/{requestId} {
+      allow read: if ownTrainerRecord();
+      allow create: if isTrainer() && request.resource.data.trainerId == request.auth.uid &&
+        request.resource.data.status == 'pending' && request.resource.data.amount is number &&
+        request.resource.data.amount > 0 && request.resource.data.createdAt == request.time &&
+        request.resource.data.keys().hasOnly(['trainerId', 'trainerName', 'trainerEmail', 'amount',
+          'bankAccount', 'accountNumber', 'ifscCode', 'bankName', 'upiId', 'status', 'createdAt']);
+    }
+
     match /bharatam_faqs/{faqId} {
-      allow read: if true; // Anyone can read FAQs
-      allow write: if isSuperAdmin(); // Only super admin can manage FAQs
+      allow read: if true;
+      allow write: if isSuperAdmin();
+      allow update: if isTrainer() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['clicks']) &&
+        request.resource.data.clicks == resource.data.get('clicks', 0) + 1;
     }
-    
-    // Support queries collection
+
     match /bharatam_support_queries/{queryId} {
-      allow read: if true; // Anyone can read support queries (needed for status tracking)
-      allow create: if true; // Anyone can submit a query
-      allow update: if isSuperAdmin() || request.resource.data.status == 'solved';
-      allow delete: if isSuperAdmin();
+      allow read, write: if isSuperAdmin();
+      allow read: if isTrainer() && resource.data.studentId == request.auth.uid;
+      allow create: if isTrainer() && request.resource.data.studentId == request.auth.uid &&
+        request.resource.data.status == 'pending' && request.resource.data.answer == '';
+      allow update: if isTrainer() && resource.data.studentId == request.auth.uid &&
+        resource.data.status == 'answered' && request.resource.data.status == 'solved' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
     }
-    
+
     // Default deny for all other collections
     match /{document=**} {
       allow read, write: if false;

@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import process from 'node:process';
 import { randomUUID } from 'node:crypto';
-import { adminProfile, restoreSession, saveSession, endSession } from '../src/utils/portalSession.js';
+import { checkDashboardAccess } from './dashboardAccess.js';
+import { adminProfile, emailProfile, restoreSession, saveSession, endSession } from '../src/utils/portalSession.js';
+import { savePartner } from '../src/utils/companyAccess.js';
 import { finishTrainerLogin, indianPhone } from '../src/utils/trainerAuth.js';
 import { PhoneAuthCredential, signInWithCredential } from 'firebase/auth';
 import { deleteApp, initializeApp } from 'firebase/app';
-import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth, signOut } from 'firebase/auth';
-import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, setDoc, terminate } from 'firebase/firestore';
+import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth, signOut, signInWithEmailAndPassword } from 'firebase/auth';
+import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, setDoc, terminate, collection, query, where, getDocsFromServer, updateDoc, deleteDoc } from 'firebase/firestore';
 
-test('local accounts, course ownership, admin read and logout', { timeout: 30000 }, async t => {
+test('local accounts, course ownership, admin read and logout', { timeout: 90000 }, async t => {
   const projectId = 'demo-bharatam';
   assert.equal(process.env.GCLOUD_PROJECT, projectId);
   assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, '127.0.0.1:19099');
@@ -24,9 +26,12 @@ test('local accounts, course ownership, admin read and logout', { timeout: 30000
     await deleteApp(app);
   });
 
+  const adminPassword = randomUUID();
+  const trainerPassword = randomUUID();
   async function account(role) {
     const email = role + '-' + randomUUID() + '@example.test';
-    const { user } = await createUserWithEmailAndPassword(auth, email, randomUUID());
+    const password = role === 'superadmin' ? adminPassword : role === 'trainer' ? trainerPassword : randomUUID();
+    const { user } = await createUserWithEmailAndPassword(auth, email, password);
     // Provision fixtures through the local emulator so stricter client rules can be tested later.
     const url = 'http://127.0.0.1:18080/v1/projects/demo-bharatam/databases/(default)/documents/bharatam_users/';
     const result = await fetch(url + user.uid, {
@@ -43,6 +48,7 @@ test('local accounts, course ownership, admin read and logout', { timeout: 30000
   }
 
   const trainerId = await account('trainer');
+  const trainerEmail = auth.currentUser.email;
   await assert.rejects(adminProfile(auth, db), /Administrator profile required/);
   const course = doc(db, 'bharatam_courses', randomUUID());
   const draft = { trainerId, title: 'Local course', status: 'Draft', approvalStatus: 'draft' };
@@ -56,9 +62,14 @@ test('local accounts, course ownership, admin read and logout', { timeout: 30000
   await assert.rejects(getDocFromServer(course), { code: 'permission-denied' });
   await signOut(auth);
   const uid = await account('superadmin');
+  const adminEmail = auth.currentUser.email;
   assert.deepEqual((await getDocFromServer(course)).data(), draft);
   const admin = await adminProfile(auth, db);
   assert.equal(admin.uid, uid);
+  await t.test('dashboard collections enforce admin, trainer and company boundaries', async () => {
+    await checkDashboardAccess({ auth, db, course, trainerId, trainerEmail, trainerPassword, account });
+    await signInWithEmailAndPassword(auth, adminEmail, adminPassword);
+  });
   const storage = () => {
     const store = new Map();
     return {
@@ -79,6 +90,68 @@ test('local accounts, course ownership, admin read and logout', { timeout: 30000
   assert.equal(await restoreSession(auth, db), null);
   saveSession(admin);
   assert.equal(await restoreSession(auth, db), null);
+
+  await t.test('recruiters can access only their own active company and its applications', async () => {
+    await signInWithEmailAndPassword(auth, adminEmail, adminPassword);
+    const owner = auth.currentUser.uid;
+    const form = { name: 'Demo Partner', email: randomUUID() + '@example.test', password: randomUUID() };
+    const companyId = await savePartner(auth, db, form);
+    assert.equal(auth.currentUser.uid, owner);
+    const ref = doc(db, 'bharatam_partner_companies', companyId);
+    const company = (await getDocFromServer(ref)).data();
+    assert.ok(company.authUid);
+    assert.equal(company.password, undefined);
+    const profile = doc(db, 'bharatam_users', company.authUid);
+    assert.equal((await getDocFromServer(profile)).data().password, undefined);
+    await savePartner(auth, db, { ...form, name: 'Updated partner', password: '' }, company);
+    await assert.rejects(savePartner(auth, db, form), { code: 'auth/email-already-in-use' });
+    const apps = collection(db, 'bharatam_job_applications');
+    const other = doc(apps, randomUUID());
+    await setDoc(other, { companyId: 'other' });
+    await signOut(auth);
+    const login = () => signInWithEmailAndPassword(auth, form.email, form.password);
+    const denied = { code: 'permission-denied' };
+    await login();
+    const recruiter = await emailProfile(auth, db);
+    assert.equal(recruiter.name, 'Updated partner');
+    assert.equal(recruiter.companyId, companyId);
+    saveSession(recruiter);
+    assert.equal((await restoreSession(auth, db)).page, 'company_portal');
+    await assert.rejects(adminProfile(auth, db), /Administrator profile required/);
+    await assert.rejects(updateDoc(profile, { role: 'superadmin' }), denied);
+    await assert.rejects(updateDoc(profile, { companyId: 'other' }), denied);
+    await assert.rejects(updateDoc(ref, { status: 'Active' }), denied);
+    await assert.rejects(getDocsFromServer(collection(db, 'bharatam_partner_companies')), denied);
+    await assert.rejects(getDocsFromServer(apps), denied);
+    await assert.rejects(getDocFromServer(other), denied);
+    const application = doc(apps, randomUUID());
+    await setDoc(application, { id: application.id, companyId, status: 'Pending' });
+    await updateDoc(application, { status: 'Shortlisted', currentStage: 'Profile Shortlisted' });
+    const results = await getDocsFromServer(query(apps, where('companyId', '==', companyId)));
+    assert.equal(results.size, 1);
+    assert.equal(results.docs[0].data().status, 'Shortlisted');
+    await assert.rejects(updateDoc(application, { companyId: 'other' }), denied);
+    await assert.rejects(updateDoc(application, { studentName: 'Edited' }), denied);
+    await assert.rejects(updateDoc(application, { status: 'Verified' }), denied);
+    await assert.rejects(deleteDoc(application), denied);
+    await signInWithEmailAndPassword(auth, adminEmail, adminPassword);
+    await updateDoc(profile, { isBlocked: true });
+    await login();
+    assert.equal(await restoreSession(auth, db), null);
+    await assert.rejects(getDocFromServer(application), denied);
+    await assert.rejects(updateDoc(profile, { isBlocked: false }), denied);
+    await signInWithEmailAndPassword(auth, adminEmail, adminPassword);
+    await updateDoc(profile, { isBlocked: false });
+    await updateDoc(ref, { status: 'Inactive' });
+    await login();
+    assert.equal(await restoreSession(auth, db), null);
+    await assert.rejects(getDocFromServer(application), denied);
+    await signInWithEmailAndPassword(auth, adminEmail, adminPassword);
+    await deleteDoc(ref);
+    await login();
+    await assert.rejects(emailProfile(auth, db));
+    await endSession(auth);
+  });
 
   await t.test('phone registration, repeat signup, login and blocked account', async () => {
     const origin = 'http://127.0.0.1:19099';

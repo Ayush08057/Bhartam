@@ -30,10 +30,10 @@ The test suite needs local loopback access. It starts and stops temporary server
 | Courses | bharatam_courses.trainerId links to a trainer UID. Course documents own videos, pdfs and achievements subcollections. Approval displays also read legacy embedded arrays. Categories and tags use bharatam_categories and bharatam_tags. |
 | Enrollment and revenue | purchases is the primary dashboard source. enrollments relates courseId and userId. orders and payments provide fallback records. Preserve the fallback order and avoid counting the same transaction twice. |
 | Payouts | bharatam_withdrawal_requests and payouts reference trainers. The wallet update uses trainer_wallets keyed by trainer UID. Commission settings come from bharatam_settings. |
-| Recruitment | bharatam_partner_companies and bharatam_job_applications connect by companyId with legacy name matching and local browser records. |
+| Recruitment | A recruiter profile contains companyId. The matching bharatam_partner_companies document links back with authUid. Recruiter application queries match bharatam_job_applications.companyId exactly. |
 | Other content | bharatam_webinars, bharatam_subscriptions, bharatam_career_guidance, bharatam_reviews, advertisements, bharatam_faqs and bharatam_support_queries feed the portals. Admin activity uses bharatam_audit_logs. |
 
-The checked-in rules default to deny and omit several collections including learners, purchases, trainer_wallets, achievements and recruitment data. Compare role-specific requirements with deployed rules during Step 3. The backup utility covers only part of this inventory. Never treat the source snapshot as a Firestore export.
+The checked-in rules deny access by default. The backup utility covers only part of this inventory. Never treat the source snapshot as a Firestore export.
 
 ## Recovery and review
 
@@ -45,3 +45,30 @@ Use `git diff a497cfe -- src server firestore.rules` to inspect runtime changes.
 - The app expects a verified Indian phone number and a trainer or staff record in bharatam_users with the same document ID and phone. Refresh rechecks that record. The former client-generated codes, SMS gateway calls, anonymous sign-in and fabricated trainer profiles have been removed from this flow.
 - Run `npm run test:baseline` for local registration, wrong code, repeat signup, course ownership, blocked user, session and role checks. The isolated browser run also reached signup and returned through login with the same UID. Local portal reads reported course, subscription and transaction permission errors around logout. Recheck those reads while signed in and during sign-out in Step 3.
 - Before rollout, verify real SMS delivery, regional policy and billing with an authorized test number. Existing trainers created with email-only or synthetic identities need phone linking to the original Auth UID before they use phone login. Review ownership and duplicate phone records first. A new signup under another UID cannot recover existing course ownership. Do not use signup to migrate trainers. No production linkage or migration has run.
+
+## Step 2C · Company access
+
+1. A super admin opens Career Guidance and selects Add Company. Save the initial password securely before submitting. The app creates the recruiter in Firebase Authentication through a separate in-memory session, then writes the linked profile and partner record together. The original admin stays signed in.
+2. A recruiter uses Admin & Company Login. The portal checks the Firebase identity, matching user profile, company email and active partner link. Refresh repeats these checks. Only UID and role are saved in the portal session.
+3. The recruiter can view and submit applications for that company and update hiring stages. Removing the partner record revokes portal access. It leaves the Firebase login and historical applications intact. The company Back button signs out a direct login. An admin preview returns to the verified administrator.
+
+### Rollout checks
+
+- Local tests use demo accounts. Review the full rules file against live rules before any deployment. Company access requires matching rules on the target project.
+- For existing partner documents without authUid, verify the owner and edit the original record to provision an unused login email. The edit preserves the company ID and removes the legacy password field when linking succeeds. Existing Auth emails need separate ownership verification and account linking. Never assign access by company name alone.
+- Review any browser-only records, old stored passwords, and applications missing companyId separately before rollout. Existing data has not been migrated. A failed or interrupted setup can require checking for an unlinked Auth account before retrying.
+
+## Step 3 · Dashboard access in the local Firestore rules
+
+| Workflow | Access |
+| --- | --- |
+| Admin overview | Active super admins can read learners, history, reviews, settings, wallets and requests. Audit events support creation and reading. |
+| Trainer history | The dashboard filters by trainerId. Enrollment lookups can also use IDs of courses the trainer owns. Individual customers can read their own history by userId. |
+| Withdrawals | Trainers submit positive pending requests under their own UID. Approval and settlement writes require a super admin or trusted backend. Rules do not calculate available balances. |
+| Courses and media | Trainers can submit their own drafts and pending media. Admins handle approval. The chatbot uses approved courses and instructor names from those courses. |
+| Support | Trainers can open and track their own tickets, mark answered tickets solved, and reply to reviews addressed to them. Admins handle answers and moderation. |
+| Recruitment | Company access stays limited to the linked active partner and its applications. |
+
+Run `npm run test:baseline` against the local emulators. The dashboard cases are in `tests/dashboardAccess.js`. They exercise allowed queries and expected denials. The browser check used synthetic admin and trainer accounts with the chatbot open. No collection names, index definitions or record IDs changed.
+
+Before rollout, compare these rules with the deployed rules and check all clients that create orders, payments, enrollments or payouts. The local rules reserve these writes for trusted services and administrators. Verify any separate learner app and its paid media entitlement checks before deployment. Published media metadata can still be read when both the course and media are approved. The emulator does not validate production index availability.
