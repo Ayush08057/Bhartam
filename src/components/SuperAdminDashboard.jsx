@@ -1,3 +1,4 @@
+import { needsReview, saveReview } from '../utils/courseReview';
 import { Fragment, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -1065,36 +1066,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
     try {
       const proceed = confirm(`Are you sure you want to ${approve ? 'approve' : 'reject'} this course and ALL its media?`);
       if (!proceed) return;
-      const newStatus = approve ? 'Approved' : 'Rejected';
-      const courseRef = doc(db, 'bharatam_courses', courseId);
-      await updateDoc(courseRef, {
-        approvalStatus: approve ? 'approved' : 'rejected',
-        isApproved: approve,
-        approvedAt: approve ? new Date() : null,
-        updatedAt: serverTimestamp()
-      });
-
-      // Update media subcollection documents and update parent arrays optimistically
-      const course = coursesList.find(c => c.id === courseId) || { videos: [], pdfs: [] };
-      const updateMediaDoc = async (media, sub) => {
-        try {
-          const mediaRef = doc(db, 'bharatam_courses', courseId, sub, media.id);
-          await updateDoc(mediaRef, {
-            approvalStatus: approve ? 'approved' : 'rejected',
-            approvedAt: approve ? new Date() : null,
-            status: approve ? 'active' : 'rejected'
-          });
-        } catch (e) {
-          // ignore per-item failures
-          console.warn('Failed to update media doc', media.id, e);
-        }
-      };
-
-      for (const v of (course.videos || [])) await updateMediaDoc(v, 'videos');
-      for (const p of (course.pdfs || [])) await updateMediaDoc(p, 'pdfs');
-
-      // Refresh local state
-      setCoursesList(prev => prev.map(c => c.id === courseId ? { ...c, status: newStatus, approvalStatus: approve ? 'approved' : 'rejected', videos: (c.videos || []).map(m => ({ ...m, status: newStatus, approvalStatus: approve ? 'approved' : 'rejected' })), pdfs: (c.pdfs || []).map(m => ({ ...m, status: newStatus, approvalStatus: approve ? 'approved' : 'rejected' })) } : c));
+      const course = coursesList.find(c => c.id === courseId);
+      await saveReview(doc(db, 'bharatam_courses', courseId), course, approve ? 'approved' : 'rejected');
       // If we approved, switch to approved courses tab so UI reflects change
       if (approve) setApprovalTab('approved_courses');
     } catch (err) {
@@ -1105,43 +1078,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
 
   const handleConfirmCourseApproval = async (courseId, commissionVal) => {
     try {
-      const newStatus = 'Approved';
-      const courseRef = doc(db, 'bharatam_courses', courseId);
-      await updateDoc(courseRef, {
-        approvalStatus: 'approved',
-        isApproved: true,
-        approvedAt: new Date(),
-        commission: commissionVal,
-        updatedAt: serverTimestamp()
-      });
-
-      // Update media subcollection documents and update parent arrays optimistically
-      const course = coursesList.find(c => c.id === courseId) || { videos: [], pdfs: [] };
-      const updateMediaDoc = async (media, sub) => {
-        try {
-          const mediaRef = doc(db, 'bharatam_courses', courseId, sub, media.id);
-          await updateDoc(mediaRef, {
-            approvalStatus: 'approved',
-            approvedAt: new Date(),
-            status: 'active'
-          });
-        } catch (e) {
-          console.warn('Failed to update media doc', media.id, e);
-        }
-      };
-
-      for (const v of (course.videos || [])) await updateMediaDoc(v, 'videos');
-      for (const p of (course.pdfs || [])) await updateMediaDoc(p, 'pdfs');
-
-      // Refresh local state
-      setCoursesList(prev => prev.map(c => c.id === courseId ? { 
-        ...c, 
-        status: newStatus, 
-        approvalStatus: 'approved',
-        commission: commissionVal,
-        videos: (c.videos || []).map(m => ({ ...m, status: newStatus, approvalStatus: 'approved' })), 
-        pdfs: (c.pdfs || []).map(m => ({ ...m, status: newStatus, approvalStatus: 'approved' })) 
-      } : c));
+      await saveReview(doc(db, 'bharatam_courses', courseId), approveCourseModal, 'approved', commissionVal);
 
       setApprovalTab('approved_courses');
       setApproveCourseModal(null);
@@ -3229,7 +3166,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
         approvedAt: serverTimestamp(),
         category: newCourseForm.category,
         contentApprovalStatus: 'approved',
-        courseName: newCourseForm.title,
+        courseName: newCourseForm.title.trim(),
         createdAt: serverTimestamp(),
         description: newCourseForm.description || '',
         hasPendingContent: false,
@@ -5062,15 +4999,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                             <h4 className="text-lg font-black text-gray-900">Pending Review</h4>
                           </div>
                           {(() => {
-                            const pendingList = coursesList.filter(c => {
-                              if (!c) return false;
-                              const videos = (c.videos || []);
-                              const pdfs = (c.pdfs || []);
-                              const allVideosApproved = videos.length === 0 ? true : videos.every(v => isApprovedStatus(v.status));
-                              const allPdfsApproved = pdfs.length === 0 ? true : pdfs.every(p => isApprovedStatus(p.status));
-                              const courseApproved = isApprovedStatus(c.status) && allVideosApproved && allPdfsApproved;
-                              return !courseApproved; // include only courses that are NOT fully approved
-                            });
+                            const pendingList = coursesList.filter(needsReview);
                             return renderTableGroupedCourseApprovalList(pendingList, 'No pending courses require review.');
                           })()}
                         </div>
@@ -5083,14 +5012,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                             <h4 className="text-lg font-black text-gray-900">Officially Approved Courses</h4>
                           </div>
                           {(() => {
-                            const approvedList = coursesList.filter(c => {
-                              if (!c) return false;
-                              const videos = (c.videos || []);
-                              const pdfs = (c.pdfs || []);
-                              const allVideosApproved = videos.length === 0 ? true : videos.every(v => isApprovedStatus(v.status));
-                              const allPdfsApproved = pdfs.length === 0 ? true : pdfs.every(p => isApprovedStatus(p.status));
-                              return isApprovedStatus(c.status) && allVideosApproved && allPdfsApproved;
-                            });
+                            const approvedList = coursesList.filter(c => c.status === 'Approved' && !needsReview(c));
                             return renderTableGroupedCourseApprovalList(approvedList, 'No approved courses yet.');
                           })()}
                         </div>

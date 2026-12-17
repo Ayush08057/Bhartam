@@ -3,6 +3,7 @@ import test from 'node:test';
 import process from 'node:process';
 import { randomUUID } from 'node:crypto';
 import { checkDashboardAccess } from './dashboardAccess.js';
+import { needsReview, saveReview } from '../src/utils/courseReview.js';
 import { adminProfile, emailProfile, restoreSession, saveSession, endSession } from '../src/utils/portalSession.js';
 import { savePartner } from '../src/utils/companyAccess.js';
 import { finishTrainerLogin, indianPhone } from '../src/utils/trainerAuth.js';
@@ -69,6 +70,32 @@ test('local accounts, course ownership, admin read and logout', { timeout: 90000
   await t.test('dashboard collections enforce admin, trainer and company boundaries', async () => {
     await checkDashboardAccess({ auth, db, course, trainerId, trainerEmail, trainerPassword, account });
     await signInWithEmailAndPassword(auth, adminEmail, adminPassword);
+  });
+  await t.test('draft, submit, reject, resubmit and publish with media', async () => {
+    await signInWithEmailAndPassword(auth, trainerEmail, trainerPassword);
+    const ref = doc(db, 'bharatam_courses', randomUUID());
+    const video = doc(ref, 'videos', 'demo');
+    const read = async () => (await getDocFromServer(ref)).data();
+    const view = async status => ({ ...await read(), status, videos: [{ id: 'demo' }] });
+    await setDoc(ref, draft);
+    await setDoc(video, { approvalStatus: 'pending', status: 'pending' });
+    assert.equal(needsReview(draft), false);
+    await saveReview(ref, await view('Draft'), 'pending');
+    assert.equal(needsReview(await view('Pending Review')), true);
+    await signInWithEmailAndPassword(auth, adminEmail, adminPassword);
+    await saveReview(ref, await view('Pending Review'), 'rejected');
+    assert.equal(needsReview(await view('Rejected')), false);
+    assert.equal((await getDocFromServer(video)).data().status, 'rejected');
+    await signInWithEmailAndPassword(auth, trainerEmail, trainerPassword);
+    await saveReview(ref, await view('Rejected'), 'pending');
+    await signInWithEmailAndPassword(auth, adminEmail, adminPassword);
+    await assert.rejects(saveReview(ref, await read(), 'approved'), /materials changed/i);
+    assert.equal((await read()).approvalStatus, 'pending');
+    await saveReview(ref, await view('Pending Review'), 'approved', 15);
+    assert.equal((await read()).commission, 15);
+    assert.equal((await getDocFromServer(video)).data().status, 'active');
+    await deleteDoc(video);
+    await deleteDoc(ref);
   });
   const storage = () => {
     const store = new Map();

@@ -1,3 +1,4 @@
+import { saveReview } from '../utils/courseReview';
 import { useState, useEffect, useMemo } from 'react';
 import { LogOut, User, Phone, Building, CreditCard, Save, Wallet, Users, Library, BarChart2, BookOpen, Plus, Upload, ArrowLeft, ArrowRight, ChevronDown, Video, FileText, Trash2, CheckCircle, Users as Users2, Clock, File, Image, History, TrendingUp, CheckCircle as CheckCircle2, Camera, Mail, Search, SlidersHorizontal, Download, ExternalLink, Eye, EyeOff, ChevronRight, Check, Percent, TrendingDown, MessageSquare, Award } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -845,7 +846,8 @@ export default function StaffPortal({ user, onLogout }) {
   };
 
   const handleCreateCourse = async (status) => {
-    if (!newCourseForm.title || !newCourseForm.category) {
+    if (isSaving) return;
+    if (!newCourseForm.title.trim() || !newCourseForm.category.trim()) {
       alert('Please fill in Course Title and Category');
       return;
     }
@@ -877,12 +879,16 @@ export default function StaffPortal({ user, onLogout }) {
       const oneTimePriceVal = Number(newCourseForm.price || 0);
       const lifetimePriceVal = Number(newCourseForm.lifetimePrice || newCourseForm.price || 0);
       const limitedTimePriceVal = Number(newCourseForm.limitedTimePrice || newCourseForm.price || 0);
-      const trainerId = user?.uid || user?.phoneNumber || 'unknown';
+      if (![oneTimePriceVal, lifetimePriceVal, limitedTimePriceVal].every(v => Number.isFinite(v) && v >= 0)) {
+        alert('Enter valid non-negative course prices.');
+        return;
+      }
+      const trainerId = user.uid;
 
       // ONLY include the specified fields in bharatam_courses
       const newCourseData = {
         // Basic Info
-        courseName: newCourseForm.title,
+        courseName: newCourseForm.title.trim(),
         category: newCourseForm.category,
         description: newCourseForm.description || '',
         
@@ -907,9 +913,9 @@ export default function StaffPortal({ user, onLogout }) {
         trainerName: user?.fullName || 'Trainer',
         
         // Approval Status
-        approvalStatus: status === 'Approved' ? 'approved' : (status === 'Pending Review' ? 'pending' : 'draft'),
-        isApproved: status === 'Approved',
-        approvedAt: status === 'Approved' ? serverTimestamp() : null,
+        approvalStatus: status === 'Pending Review' ? 'pending' : 'draft',
+        isApproved: false,
+        approvedAt: null,
         
         // Content Status
         contentApprovalStatus: 'pending',
@@ -955,58 +961,12 @@ export default function StaffPortal({ user, onLogout }) {
   const handleSubmitCourseForReview = async (courseId) => {
     if (!confirm('Submit this course and all its media for Superadmin approval?')) return;
     try {
-      const targetCourse = courses.find(c => c.id === courseId);
-      if (!targetCourse) return;
-
-      // Mark all media items as Pending
-      const markPending = (arr) => (arr || []).map(item => ({ ...item, status: item.status === 'Approved' ? 'Approved' : 'Pending' }));
-
-      const pendingVideos = markPending(targetCourse.videos);
-      const pendingPdfs = markPending(targetCourse.pdfs);
-      const pendingImages = markPending(targetCourse.images);
-
-      const courseRef = doc(db, "bharatam_courses", courseId);
-      await updateDoc(courseRef, {
-        approvalStatus: 'pending',
-        isApproved: false,
-        updatedAt: serverTimestamp()
-      });
-
-      // Also update subcollections best-effort
-      for (const video of pendingVideos) {
-        if (video.id) {
-          try {
-            const videoRef = doc(db, "bharatam_courses", courseId, "videos", video.id);
-            await updateDoc(videoRef, {
-              approvalStatus: video.status === 'Approved' ? 'approved' : 'pending',
-              status: video.status === 'Approved' ? 'active' : 'pending'
-            });
-          } catch (e) {
-            console.warn("Failed to update video subcol doc:", e);
-          }
-        }
-      }
-
-      for (const pdf of pendingPdfs) {
-        if (pdf.id) {
-          try {
-            const pdfRef = doc(db, "bharatam_courses", courseId, "pdfs", pdf.id);
-            await updateDoc(pdfRef, {
-              approvalStatus: pdf.status === 'Approved' ? 'approved' : 'pending',
-              status: pdf.status === 'Approved' ? 'active' : 'pending'
-            });
-          } catch (e) {
-            console.warn("Failed to update pdf subcol doc:", e);
-          }
-        }
-      }
-
-      // Update local state
-      setCourses(prev => prev.map(c => c.id === courseId ? { ...c, status: 'Pending Review', approvalStatus: 'pending', videos: pendingVideos, pdfs: pendingPdfs, images: pendingImages } : c));
-      alert('Course submitted for review. Superadmin will be notified.');
+      const course = courses.find(c => c.id === courseId);
+      await saveReview(doc(db, 'bharatam_courses', courseId), course, 'pending');
+      alert('Course submitted for review.');
     } catch (err) {
       console.error(err);
-      alert('Failed to submit course for review');
+      alert('Failed to submit course for review: ' + err.message);
     }
   };
 
@@ -3771,6 +3731,7 @@ export default function StaffPortal({ user, onLogout }) {
               <button
                 type="button"
                 onClick={() => handleCreateCourse('Draft')}
+                disabled={isSaving}
                 className="flex-1 py-4 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-500 text-white font-bold shadow-lg shadow-indigo-200 transition-all active:scale-95"
               >
                 Save Draft
@@ -3778,6 +3739,7 @@ export default function StaffPortal({ user, onLogout }) {
               <button
                 type="button"
                 onClick={() => handleCreateCourse('Pending Review')}
+                disabled={isSaving}
                 className="flex-1 py-4 rounded-2xl bg-gradient-to-r from-orange-500 to-orange-400 text-white font-bold shadow-lg shadow-orange-200 transition-all active:scale-95"
               >
                 Submit
@@ -3950,15 +3912,8 @@ export default function StaffPortal({ user, onLogout }) {
               }
 
               const folder = mediaContentType === 'image' ? 'images' : (mediaContentType === 'achievement' ? 'achievements' : 'pdfs');
-              let cdnUrl = '';
-              try {
-                cdnUrl = await uploadFile(file, folder);
-              } catch (uploadErr) {
-                console.warn('PDF/image upload failed, will still save record and mark as upload_failed', uploadErr);
-                // keep cdnUrl empty so UI indicates missing file; allow record creation so course shows the item
-                cdnUrl = '';
-                alert('Upload to storage failed. The file record was saved and you can retry uploading the file later.');
-              }
+              const cdnUrl = await uploadFile(file, folder);
+              if (!cdnUrl) throw Error('Storage returned no file URL. Please retry the upload.');
 
               const subcolRefPdfs = collection(db, "bharatam_courses", mediaPanel.courseId, "pdfs");
               const subcolRefPdf = collection(db, "bharatam_courses", mediaPanel.courseId, "pdf");
@@ -3998,7 +3953,7 @@ export default function StaffPortal({ user, onLogout }) {
                 views: 0,
                 isFree: mediaAccessType === 'free',
                 order: itemOrder,
-                status: cdnUrl ? 'pending' : 'upload_failed'
+                status: 'pending'
               };
 
               await setDoc(newDocRef, firestoreMediaDoc);
