@@ -15,6 +15,8 @@ export async function checkDashboardAccess({ auth, db, course, trainerId, traine
     'bharatam_career_guidance', 'bharatam_subscriptions', 'bharatam_tags'];
   const settings = ref('bharatam_settings', 'global');
   const wallet = ref('trainer_wallets', trainerId);
+  const inbox = ref('notification_state', trainerId);
+  const certificates = collection(inbox, 'certificates');
   const withdrawal = ref('bharatam_withdrawal_requests');
   const ticket = ref('bharatam_support_queries');
   const review = ref('bharatam_reviews');
@@ -39,6 +41,11 @@ export async function checkDashboardAccess({ auth, db, course, trainerId, traine
   await denied(list('unknown_records'));
   await signInWithEmailAndPassword(auth, trainerEmail, trainerPassword);
   const mine = where('trainerId', '==', trainerId);
+  await setDoc(inbox, { seen: ['course-a'] });
+  assert.deepEqual((await getDocFromServer(inbox)).data().seen, ['course-a']);
+  assert.equal((await getDocsFromServer(certificates)).size, 0);
+  await denied(setDoc(doc(certificates, 'fake'), { title: 'Invalid' }));
+  await denied(setDoc(inbox, { seen: [], role: 'admin' }));
   for (const name of history) {
     assert.equal((await list(name, mine)).size, 1);
     await denied(list(name));
@@ -82,6 +89,9 @@ export async function checkDashboardAccess({ auth, db, course, trainerId, traine
     studentId: trainerId, question: 'Test question', status: 'pending', answer: ''
   });
   await account('trainer');
+  await denied(getDocFromServer(inbox));
+  await denied(getDocsFromServer(certificates));
+  await denied(setDoc(inbox, { seen: [] }));
   for (const itemRef of [item, wallet, review, ticket, withdrawal, course, ref('purchases')]) {
     await denied(getDocFromServer(itemRef));
   }

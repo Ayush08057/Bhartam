@@ -134,6 +134,18 @@ service cloud.firestore {
           (end is number && end > request.time.toMillis()));
     }
 
+    match /notification_state/{uid} {
+      function ownsInbox() {
+        return isAuthenticated() && request.auth.uid == uid && myProfile().get('isBlocked', false) == false;
+      }
+      allow get: if ownsInbox();
+      allow create, update: if ownsInbox() && request.resource.data.keys().hasOnly(['seen']) &&
+        request.resource.data.seen is list && request.resource.data.seen.size() <= 100;
+      match /certificates/{id} {
+        allow read: if ownsInbox();
+      }
+    }
+
     match /learning_progress/{uid}/courses/{courseId} {
       function owner() {
         return isAuthenticated() && request.auth.uid == uid && myProfile().get('isBlocked', false) == false;

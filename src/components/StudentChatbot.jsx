@@ -83,6 +83,22 @@ export default function StudentChatbot({ user }) {
   
   const chatEndRef = useRef(null);
 
+  useEffect(() => {
+    if (!user?.uid) return;
+    const openEnrollments = () => {
+      setIsOpen(true);
+      setShowSupportForm(false);
+      setIsTrackingQuery(false);
+      setQuizState({ active: false, currentIdx: 0, score: 0 });
+      setMessages(prev => [...prev, {
+        id: Date.now(), sender: 'bot', owner: user.uid, billing: false, text: 'My Enrolled Courses',
+        options: ['My Orders & Payments', 'Back to Main Menu', 'Talk to a Human']
+      }]);
+    };
+    window.addEventListener('bharatam:enrollments', openEnrollments);
+    return () => window.removeEventListener('bharatam:enrollments', openEnrollments);
+  }, [user?.uid]);
+
   // Subscribe to real FAQs from Firestore with real-time updates
   useEffect(() => {
     if (!isOpen) return;

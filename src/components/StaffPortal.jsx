@@ -1,4 +1,5 @@
 import { withdrawalAction } from '../utils/withdrawals';
+import NotificationBell from './NotificationBell';
 import { saveReview } from '../utils/courseReview';
 import { prepareAssessment } from '../utils/assessment';
 import { useState, useEffect, useMemo } from 'react';
@@ -3367,13 +3368,15 @@ export default function StaffPortal({ user, onLogout }) {
           </div>
         )}
         {/* Mobile Header (Only visible on non-dashboard tabs if needed, or always) */}
-        <div className="md:hidden flex justify-between items-center mb-6">
-          <div className="flex items-center gap-3">
+        <div className="flex justify-end items-center gap-3 mb-6 md:mb-0">
+          <div className="flex items-center gap-3 mr-auto md:hidden">
             <div className="w-10 h-10 bg-orange-100 rounded-xl flex items-center justify-center">
               <span className="text-xl">👨‍🏫</span>
             </div>
           </div>
-          <button onClick={onLogout} className="p-2.5 bg-white shadow-sm text-red-500 rounded-xl">
+          <NotificationBell key={user.uid} uid={user.uid} courses={courses} sales={sales}
+            withdrawals={requests} navigate={setActiveTab} />
+          <button onClick={onLogout} className="md:hidden p-2.5 bg-white shadow-sm text-red-500 rounded-xl">
             <LogOut className="w-5 h-5" />
           </button>
         </div>

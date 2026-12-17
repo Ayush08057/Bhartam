@@ -128,3 +128,11 @@ Configure FIREBASE_PROJECT_ID and Firebase Admin application default credentials
 Trainers save bank or UPI details under Profile, choose the method in Revenue → Withdraw Funds and enter the amount. The admin rejects the request to release the reservation or confirms the full transfer after paying externally. The reference is unique among confirmations made through this service. Confirmation records a linked payout, updates the request and advances the wallet in one transaction. It does not initiate a payment or verify a bank receipt.
 
 Before live use, reconcile legacy withdrawals, references and wallet balances. Review receipt storage permissions and restrict external transfer access to authorized operators. Run npm run test:baseline for the local concurrent reservation and payment confirmation cases.
+
+## Step 13 — In-app notifications
+
+The dashboard bell shows the 30 most recent dated updates. Admins can open course approvals, transactions and withdrawal requests. Trainers can open My Courses and Revenue. Personal enrollments open My Enrolled Courses and newly issued certificates open their verification page. Paid enrollment records with a payment ID show a combined payment and enrollment notification.
+
+Course, sale and withdrawal entries reflect the latest source record, so an approval replaces the pending entry. Existing records with dates can appear on first use. Opening an item or choosing Mark all read stores up to 100 recent read markers in notification_state/{uid}. Users can access only their own inbox. Certificate issuance creates a private receipt in its certificates subcollection. Earlier certificates are still available through the course.
+
+Deploy the matching rules and certificate API with the client. No email, SMS, browser push or changes to promotional banners are involved.

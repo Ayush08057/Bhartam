@@ -47,6 +47,9 @@ test('private final, lesson checks, server grading, single issuance and verifica
   const [first, second] = await Promise.all([submit(), submit()]);
   assert.ok(first);
   assert.equal(first, second);
+  const inbox = await db.collection('notification_state').doc(learner).collection('certificates').get();
+  assert.equal(inbox.size, 1);
+  assert.equal(inbox.docs[0].get('certificateId'), first);
   const url = base + '/verify/' + first;
   assert.match(await (await fetch(url)).text(), /Example &lt;Learner&gt;/);
   await db.doc('course_certificates/' + first).update({ revoked: true });

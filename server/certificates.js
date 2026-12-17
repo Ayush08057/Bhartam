@@ -103,6 +103,9 @@ export function certificateRoutes(db, verify) {
           tx.create(db.collection('course_certificates').doc(certificateId), {
             courseId, name, title: c.courseName || c.title || 'Course', issuedAt, revoked: false
           });
+          tx.create(db.collection('notification_state').doc(uid).collection('certificates').doc(certificateId), {
+            certificateId, title: c.courseName || c.title || 'Course', issuedAt
+          });
         }
         tx.set(resultRef, { version, ...result, certificateId, enrollmentId, submittedAt: issuedAt });
         return { passed: result.passed, certificateId };

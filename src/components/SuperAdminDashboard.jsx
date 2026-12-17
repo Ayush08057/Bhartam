@@ -1,4 +1,5 @@
 import { withdrawalAction } from '../utils/withdrawals';
+import NotificationBell from './NotificationBell';
 import { needsReview, saveReview } from '../utils/courseReview';
 import CourseCertificate from './CourseCertificate';
 import { Fragment, useState, useEffect } from 'react';
@@ -4479,6 +4480,15 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                 </h2>
               </div>
               <div className="flex items-center gap-3 sm:gap-4">
+                <NotificationBell key={user.uid} uid={user.uid} admin courses={coursesList}
+                  sales={purchasesList} withdrawals={withdrawalsList} navigate={tab => {
+                    if (tab === 'approvals') return openCourses('all');
+                    if (tab === 'transactions') return openRevenueReport();
+                    setWithdrawalStatusFilter('all');
+                    setWithdrawalPage(1);
+                    setTransactionMenuOpen(true);
+                    setActiveTab('withdrawals');
+                  }} />
                 <div className="relative flex-1 md:flex-none">
                   <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                   <input
