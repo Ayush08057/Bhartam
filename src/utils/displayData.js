@@ -12,7 +12,7 @@ export function displayDate(value) {
 export function weeklySeries(records, valueOf = () => 1, now = new Date()) {
   const weeks = [0, 0, 0, 0, 0];
   for (const record of records) {
-    const date = recordDate(record.createdAt);
+    const date = recordDate(record.createdAt ?? record.purchasedAt ?? record.timestamp);
     if (!date) continue;
     const age = Math.floor((now - date) / (7 * 86400000));
     if (age < 0 || age >= weeks.length) continue;

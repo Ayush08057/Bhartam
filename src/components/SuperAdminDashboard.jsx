@@ -90,6 +90,7 @@ import { savePartner, publicCompany } from '../utils/companyAccess';
 import { collection, doc, updateDoc, onSnapshot, addDoc, setDoc, deleteDoc, getDocs, getDoc, serverTimestamp } from 'firebase/firestore';
 import { uploadToBunny, uploadToBunnyStream, normalizeBunnyUrl, resolveBunnyVideoUrl } from '../utils/bunny';
 import { createBackup, restoreBackup } from '../utils/backupRestore';
+import { watchPurchases, enrollmentTotal, revenueBreakdown, recentUploads, courseStatus } from '../utils/adminOverview';
 import { weeklySeries, webinarAttendees, capacityLabel } from '../utils/displayData';
 import { courseUpdates } from '../utils/collectionReads';
 
@@ -557,7 +558,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
         oneTimePrice: courseData.oneTimePrice || 0,
         subject: courseData.category || courseData.subject || '',
         category: courseData.category || courseData.subject || '',
-        status: courseData.approvalStatus === 'approved' ? 'Approved' : (courseData.approvalStatus === 'pending' ? 'Pending Review' : (courseData.approvalStatus === 'rejected' ? 'Rejected' : 'Draft'))
+        status: courseStatus(courseData)
       };
 
       // Fetch videos subcollection
@@ -738,39 +739,13 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
       console.error("Error fetching tags:", error);
       setTagsList([]);
     });
-
-    const loadFallbackPurchases = async () => {
-      const collectionsToTry = ['payments', 'orders', 'enrollments'];
-      for (const collectionName of collectionsToTry) {
-        try {
-          const snapshot = await getDocs(collection(db, collectionName));
-          if (snapshot.docs.length > 0) {
-            setPurchasesList(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-            return;
-          }
-        } catch (e) {
-          console.warn(`Fallback collection ${collectionName} not available:`, e);
-        }
-      }
-      setPurchasesList([]);
-    };
-
-    // Fetch purchases for revenue calculation
-    const unsubscribePurchases = onSnapshot(collection(db, "purchases"), async (snapshot) => {
-      const fetchedPurchases = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      }));
-
-      if (fetchedPurchases.length > 0) {
-        setPurchasesList(fetchedPurchases);
-      } else {
-        await loadFallbackPurchases();
-      }
-    }, async (error) => {
-      console.error("Error fetching purchases:", error);
-      await loadFallbackPurchases();
-    });
+    const unsubscribePurchases = watchPurchases((source, receive) =>
+      onSnapshot(collection(db, source), snapshot => {
+        receive(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+      }, error => {
+        console.warn('Cannot read ' + source, error);
+        receive([]);
+      }), setPurchasesList);
 
     // Fetch payouts for payout calculation (if you have a payouts collection)
     const unsubscribePayouts = onSnapshot(collection(db, "payouts"), (snapshot) => {
@@ -2049,7 +2024,23 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
   };
   // ─────────────────────────────────────────────────────────────────────
 
-  const pendingCourses = coursesList.filter(c => c.status === 'Pending Review' || c.status === 'Pending' || c.status !== 'Approved');
+  const openCourses = tab => {
+    setSelectedCourseId(null);
+    setSearchQuery('');
+    setApprovalTab(tab);
+    setActiveTab('approvals');
+    document.querySelector('main')?.scrollTo({ top: 0 });
+  };
+  const openRevenueReport = () => {
+    setTxStartDate('');
+    setTxEndDate('');
+    setTxCardFilter('all');
+    setTxPage(1);
+    setSearchQuery('');
+    setTransactionMenuOpen(true);
+    setActiveTab('transactions');
+    document.querySelector('main')?.scrollTo({ top: 0 });
+  };
   const approvedCourses = coursesList.filter(c => c.status === 'Approved');
 
   // Dynamic filtering - items that are pending (not approved)
@@ -4606,7 +4597,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                     const totalStudents = learnersList.length;
                     const activeCourses = coursesList.filter(c => c.status === 'Approved').length;
                     const totalRevenue = purchasesList.reduce((sum, purchase) => sum + getPurchaseAmount(purchase), 0);
-                    const totalEnrollments = coursesList.reduce((s, c) => s + (c.enrollmentCount || c.studentsEnrolled || 0), 0) || purchasesList.length;
+                    const totalEnrollments = enrollmentTotal(coursesList, purchasesList);
 
                     const getBezierPath = (pts) => {
                       if (pts.length < 2) return '';
@@ -4656,7 +4647,11 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                           return (
                             <div
                               key={i}
-                              onClick={() => setActiveOverviewCard(prev => prev === c.id ? null : c.id)}
+                              onClick={() => {
+                                if (c.id === 'courses') openCourses('approved_courses');
+                                else if (c.id === 'enrollments') openCourses('all');
+                                else setActiveOverviewCard(prev => prev === c.id ? null : c.id);
+                              }}
                               className={`bg-white rounded-2xl border shadow-sm p-5 flex items-center cursor-pointer transition-all select-none
                               ${isActive ? c.ringColor : 'border-slate-100 hover:shadow-md hover:-translate-y-0.5'}`}
                             >
@@ -4686,17 +4681,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                         return d.toLocaleDateString('en-IN', { month: 'short', day: '2-digit' });
                       });
                       const pts = weeklySeries(purchasesList, getPurchaseAmount, now);
-                      const maxV = Math.max(...pts, 1);
+                      const maxV = Math.max(4, Math.ceil(Math.max(...pts) / 4) * 4);
                       const W = 300, H = 120, pL = 36, pB = 22, pT = 12, cH = H - pB - pT, cW = W - pL - 8;
                       const points = pts.map((v, i) => ({ x: pL + (i / (pts.length - 1)) * cW, y: pT + cH - (v / maxV) * cH }));
                       const line = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
                       const area = `${line} L${points[pts.length - 1].x.toFixed(1)},${(pT + cH).toFixed(1)} L${points[0].x.toFixed(1)},${(pT + cH).toFixed(1)} Z`;
                       const totalEarnings = purchasesList.reduce((s, p) => s + getPurchaseAmount(p), 0);
                       // Y-axis labels based on real max
-                      const yMax = Math.ceil(maxV / 1000) * 1000 || 1000;
+                      const yMax = maxV;
                       const yLbls = Array.from({ length: 5 }, (_, i) => {
                         const v = Math.round((i / (4)) * yMax);
-                        return v >= 1000 ? `₹${(v / 1000).toFixed(0)}k` : `₹${v}`;
+                        return v >= 1000 ? '\u20b9' + Number((v / 1000).toFixed(2)) + 'k' : '\u20b9' + v;
                       });
                       return (
                         <motion.div
@@ -4715,7 +4710,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                             </div>
                             <div className="flex items-center gap-2">
                               {isActive && <span className="w-2 h-2 bg-orange-500 rounded-full animate-pulse" />}
-                              <span className="text-xs font-medium text-slate-500 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg">This Month ▾</span>
+                              <span className="text-xs font-medium text-slate-500 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg">Last 5 weeks</span>
                             </div>
                           </div>
                           <svg viewBox={`0 0 ${W} ${H}`} className="w-full mt-3" style={{ height: '160px' }} preserveAspectRatio="none">
@@ -4786,7 +4781,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                             </div>
                             <div className="flex items-center gap-2">
                               {isActive && <span className="w-2 h-2 bg-orange-500 rounded-full animate-pulse" />}
-                              <span className="text-xs font-medium text-slate-500 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg">This Month ▾</span>
+                              <span className="text-xs font-medium text-slate-500 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg">Last 5 weeks</span>
                             </div>
                           </div>
                           <div className="flex gap-2 mt-3" style={{ height: '160px' }}>
@@ -4819,10 +4814,10 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                     <div className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
                       <div className="flex items-center justify-between px-5 py-4 border-b border-slate-50">
                         <h4 className="text-sm font-semibold text-slate-900">Recent Course Uploads</h4>
-                        <button onClick={() => setActiveTab('approvals')} className="text-sm font-medium text-orange-500 hover:text-orange-600 transition-colors">View All</button>
+                        <button onClick={() => openCourses('all')} className="text-sm font-medium text-orange-500 hover:text-orange-600 transition-colors">View All</button>
                       </div>
                       <div className="divide-y divide-slate-50">
-                        {coursesList.length === 0 ? (<div className="py-10 text-center text-slate-400 text-sm">No courses yet</div>) : coursesList.slice(0, 5).map((course) => {
+                        {coursesList.length === 0 ? (<div className="py-10 text-center text-slate-400 text-sm">No courses yet</div>) : recentUploads(coursesList).map((course) => {
                           const isApproved = course.status === 'Approved'; const isPending = course.status === 'Pending Review' || course.status === 'Pending';
                           const dateStr = course.createdAt ? (() => { try { const d = course.createdAt.seconds ? new Date(course.createdAt.seconds * 1000) : new Date(course.createdAt); return d.toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' }); } catch { return ''; } })() : '';
                           return (<div key={course.id} className="flex items-center gap-3 px-5 py-3.5 hover:bg-slate-50/60 transition-colors">
@@ -4836,14 +4831,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                     </div>
                     {/* Revenue Breakdown Donut */}
                     {(() => {
-                      const catMap = {};
-                      coursesList.forEach(c => {
-                        const cat = c.subject || c.category || 'General';
-                        const price = Number(c.price) || 0;
-                        catMap[cat] = (catMap[cat] || 0) + price;
-                      });
-                      const entries = Object.entries(catMap).sort((a, b) => b[1] - a[1]).slice(0, 4);
-                      const total = entries.reduce((s, [, v]) => s + v, 0) || 1;
+                      const { entries, total } = revenueBreakdown(coursesList, purchasesList, getPurchaseAmount);
                       const colors = ['#f97316', '#fb923c', '#fdba74', '#fed7aa'];
 
                       const DonutChart = () => {
@@ -4852,7 +4840,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                         return (
                           <svg viewBox="0 0 128 128" className="w-36 h-36 flex-shrink-0">
                             {entries.map(([, val], i) => {
-                              const pct = val / total;
+                              const pct = total > 0 ? Math.max(0, val / total) : 0;
                               const dash = pct * circ;
                               const gap = circ - dash;
                               const seg = <circle key={i} cx={cx} cy={cy} r={R} fill="none" stroke={colors[i]} strokeWidth={stroke} strokeDasharray={`${dash} ${gap}`} strokeDashoffset={-offset * circ} style={{ transform: 'rotate(-90deg)', transformOrigin: '50% 50%' }} />;
@@ -4884,13 +4872,13 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                                     </div>
                                     <div className="flex items-center gap-1.5 flex-shrink-0">
                                       <span className="text-xs font-semibold text-slate-900 whitespace-nowrap">₹{val.toLocaleString()}</span>
-                                      <span className="text-[10px] text-slate-400 whitespace-nowrap">({Math.round(val / total * 100)}%)</span>
+                                      <span className="text-[10px] text-slate-400 whitespace-nowrap">({total ? Math.round(val / total * 100) : 0}%)</span>
                                     </div>
                                   </div>
                                 ))}
                               </div>
                             </div>
-                            <button onClick={() => setActiveTab('approvals')} className="w-full flex items-center justify-center gap-2 py-2.5 border border-orange-200 text-orange-500 text-xs font-medium rounded-xl hover:bg-orange-50 transition-colors">
+                            <button onClick={openRevenueReport} className="w-full flex items-center justify-center gap-2 py-2.5 border border-orange-200 text-orange-500 text-xs font-medium rounded-xl hover:bg-orange-50 transition-colors">
                               <ArrowRight className="w-3.5 h-3.5" /> View Full Report
                             </button>
                           </div>
@@ -4969,9 +4957,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                         value: `₹${totalRevenue.toLocaleString()}`,
                         title: 'View platform revenue & transactions',
                         action: () => {
-                          setTransactionMenuOpen(true);
-                          setActiveTab('transactions');
-                          scrollMainTop();
+                          openRevenueReport();
                         }
                       },
                       {

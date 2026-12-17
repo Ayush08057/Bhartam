@@ -72,3 +72,11 @@ Use `git diff a497cfe -- src server firestore.rules` to inspect runtime changes.
 Run `npm run test:baseline` against the local emulators. The dashboard cases are in `tests/dashboardAccess.js`. They exercise allowed queries and expected denials. The browser check used synthetic admin and trainer accounts with the chatbot open. No collection names, index definitions or record IDs changed.
 
 Before rollout, compare these rules with the deployed rules and check all clients that create orders, payments, enrollments or payouts. The local rules reserve these writes for trusted services and administrators. Verify any separate learner app and its paid media entitlement checks before deployment. Published media metadata can still be read when both the course and media are approved. The emulator does not validate production index availability.
+
+## Step 4 — Super Admin overview
+
+The overview watches purchases first, then payments, orders and enrollments in that order when earlier collections are empty or unavailable. Only one source contributes at a time. Total Earnings, Revenue Breakdown and the unfiltered Transactions report use the same amount fields. Categories beyond the first three are grouped when there are more than four. The charts cover five rolling weeks. Undated records still contribute to all-time totals.
+
+Active Courses opens approved courses. Total Enrollments and View All open the full course list. Enrollment totals use course counters and fall back to the transaction record count when the sum is zero. This fallback is an estimate. Confirm which production records represent completed sales and actual enrollments before relying on these figures for financial reporting. Commission, settlement and payout formulas are unchanged.
+
+Run `npm run test:baseline` for the overview helpers, build, startup and emulator tests. The local browser check used a synthetic admin, an unsold course, two successive payment amounts and a higher-priority purchase. It verified the switch in the chart and navigation to Transactions.
