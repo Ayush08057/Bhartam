@@ -22,6 +22,8 @@ export function trainerTransaction(data, source, id) {
     date: createdAt == null ? '—' : new Date(createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
     amount: Number.isFinite(amount) ? amount : 0,
     status,
+    method: data.method === 'upi' || (data.upiId && !data.bankAccount) ? 'UPI' : 'Bank Transfer',
+    utrId: data.utrId || '',
     userId: data.userId || data.studentId || data.learnerId,
     studentName: data.studentName || data.userName || data.name || 'Learner',
     studentEmail: data.studentEmail || data.email || '',

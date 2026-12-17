@@ -1,3 +1,4 @@
+import { withdrawalAction } from '../utils/withdrawals';
 import { saveReview } from '../utils/courseReview';
 import { prepareAssessment } from '../utils/assessment';
 import { useState, useEffect, useMemo } from 'react';
@@ -80,6 +81,7 @@ export default function StaffPortal({ user, onLogout }) {
 
   const [payoutAmount, setPayoutAmount] = useState('');
   const [isWithdrawModalOpen, setIsWithdrawModalOpen] = useState(false);
+  const [requestId, setRequestId] = useState(() => doc(collection(db, 'bharatam_withdrawal_requests')).id);
   const [sendingRequest, setSendingRequest] = useState(false);
   const transactions = useMemo(() => trainerHistory(sales || [], payouts || [], requests || []),
     [sales, payouts, requests]);
@@ -324,19 +326,10 @@ export default function StaffPortal({ user, onLogout }) {
 
     try {
       setSendingRequest(true);
-      await addDoc(collection(db, 'bharatam_withdrawal_requests'), {
-        trainerId:     user?.uid || '',
-        trainerName:   user?.fullName || user?.displayName || '',
-        trainerEmail:  user?.email || '',
-        amount:        amount,
-        bankAccount:   profileData.bankAccount || '',
-        accountNumber: profileData.bankAccount || '',
-        ifscCode:      profileData.ifscCode || '',
-        bankName:      profileData.bankName || (profileData.bankAccount ? `A/C ****${profileData.bankAccount.slice(-4)}` : ''),
-        upiId:         profileData.upiId || '',
-        status:        'pending',
-        createdAt:     serverTimestamp(),
+      await withdrawalAction('request', {
+        id: requestId, amount, channel: preferredPayoutChannel
       });
+      setRequestId(doc(collection(db, 'bharatam_withdrawal_requests')).id);
 
       setPayoutAmount('');
       setIsWithdrawModalOpen(false);
@@ -2658,6 +2651,7 @@ export default function StaffPortal({ user, onLogout }) {
                             <span className="text-gray-400 font-bold">Payout Method</span>
                             <span className="text-gray-900 font-black">{selectedTx.method || 'Bank Transfer'}</span>
                           </div>
+                          {selectedTx.utrId && <p>Transfer reference: {selectedTx.utrId}</p>}
                           {selectedTx.bankName && (
                             <div className="flex justify-between items-center text-sm border-b border-gray-50 pb-2.5">
                               <span className="text-gray-400 font-bold">Bank Name</span>
@@ -4436,9 +4430,16 @@ export default function StaffPortal({ user, onLogout }) {
                   </div>
                 </div>
 
-                {(!profileData.bankAccount || !profileData.ifscCode) && (
+                <label className="text-sm font-semibold">Payout method
+                  <select className="ml-2 rounded-lg border p-2" value={preferredPayoutChannel}
+                    onChange={e => setPreferredPayoutChannel(e.target.value)}>
+                    <option value="bank">Bank transfer</option>
+                    <option value="upi">UPI</option>
+                  </select>
+                </label>
+                {(preferredPayoutChannel === 'upi' ? !profileData.upiId : !profileData.bankAccount || !profileData.ifscCode) && (
                   <div className="bg-amber-50 text-amber-700 p-3.5 rounded-xl text-[11px] font-semibold border border-amber-100/50 leading-relaxed">
-                    ⚠️ Please configure bank details in the Profile tab first to receive payouts.
+                    ⚠️ Please configure your payout details in the Profile tab first to receive payouts.
                   </div>
                 )}
 

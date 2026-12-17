@@ -87,7 +87,7 @@ The trainer signs in and sees their own courses, approvals, earnings and learner
 
 Revenue uses the first nonempty trainer history source in the same order as Step 4. Completed credits use the transaction commission, then the course rate, then the global rate. Missing sale status keeps the legacy completed default. Pending requests reserve funds and rejected requests release them. A completed payout linked through withdrawalRequestId or requestId replaces its matching request in the history. The dashboard no longer adds sample balances.
 
-Before rollout, verify that sales collections are alternatives, confirm payment status values, and reconcile payouts with requests. Independent sales split across collections could be omitted. Unlinked payouts could duplicate an approved request. Client-side checks do not enforce the available balance across devices. A trusted backend must validate and reserve funds before real settlement.
+Before rollout, verify that sales collections are alternatives, confirm payment status values, and reconcile payouts with requests. Independent sales split across collections could be omitted. Unlinked payouts could duplicate an approved request. Step 12 adds server-side reservations.
 
 ## Step 8 — Optional Razorpay checkout
 
@@ -120,3 +120,11 @@ Enable the API with CERTIFICATES_ENABLED=true and FIREBASE_PROJECT_ID on the ser
 In the admin course materials view, choose Configure final assessment. Set a positive pass mark, enter four choices per question, select each correct answer and save. Use original questions separate from public practice content. Final assessments are untimed and allow retries. Only the server grades answers. It checks active enrollment and the completion marks for every published video and PDF with a usable link. These marks are learner-reported. A course without eligible materials cannot issue a certificate.
 
 Learners open My Enrolled Courses → View materials → Final assessment & certificate. A passing submission issues one certificate per learner and course. Open the same control again to retrieve it. The printable verification page at /api/certificates/verify/{certificateId} shows the profile name, course name and issue date to anyone with the random link. It excludes contact details and answers. Set revoked to true on the corresponding course_certificates document to invalidate verification. Course edits do not automatically invalidate issued records. Verification confirms issuance, not learner identity or supervised attendance.
+
+## Step 12 — Trainer withdrawals
+
+Configure FIREBASE_PROJECT_ID and Firebase Admin application default credentials on the server. Route /api/withdrawals to that server. Verify in staging before shipping the new client and rules together. Existing clients that create requests directly in Firestore will be denied by the updated rules. The server uses the existing trainer history source priority, commission calculation and linked payouts. It reserves pending amounts across devices and uses the higher of recorded wallet withdrawals and completed history to avoid spending a legacy withdrawal twice.
+
+Trainers save bank or UPI details under Profile, choose the method in Revenue → Withdraw Funds and enter the amount. The admin rejects the request to release the reservation or confirms the full transfer after paying externally. The reference is unique among confirmations made through this service. Confirmation records a linked payout, updates the request and advances the wallet in one transaction. It does not initiate a payment or verify a bank receipt.
+
+Before live use, reconcile legacy withdrawals, references and wallet balances. Review receipt storage permissions and restrict external transfer access to authorized operators. Run npm run test:baseline for the local concurrent reservation and payment confirmation cases.

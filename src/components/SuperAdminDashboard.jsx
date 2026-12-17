@@ -1,3 +1,4 @@
+import { withdrawalAction } from '../utils/withdrawals';
 import { needsReview, saveReview } from '../utils/courseReview';
 import CourseCertificate from './CourseCertificate';
 import { Fragment, useState, useEffect } from 'react';
@@ -6765,7 +6766,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                                             onClick={async () => {
                                               if (!confirm('Reject this withdrawal request?')) return;
                                               try {
-                                                await updateDoc(doc(db, 'bharatam_withdrawal_requests', w.id), { status: 'rejected', rejectedAt: new Date(), rejectedBy: user?.fullName || 'Super Admin' });
+                                                await withdrawalAction('reject', { id: w.id });
                                               } catch (err) { alert('Failed to reject: ' + err.message); }
                                             }}
                                             className="px-3.5 py-1.5 bg-white border border-red-200 text-red-500 hover:bg-red-50 rounded-lg text-xs font-bold transition-all active:scale-95 flex items-center gap-1.5"
@@ -6855,22 +6856,24 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                 });
                 // Pending withdrawal requests per trainer
                 const pendingMap = {};
+                const reserved = new Map();
                 withdrawalsList.filter(w => (w.status || 'pending') === 'pending').forEach(w => {
                   if (w.trainerId) pendingMap[w.trainerId] = (pendingMap[w.trainerId] || 0) + 1;
+                  reserved.set(w.trainerId, (reserved.get(w.trainerId) || 0) + Number(w.amount || 0));
                 });
 
                 const rows = trainers.length > 0 ? trainers.map(trainer => {
                   const wallet = walletMap[trainer.id] || {};
                   const totalEarnings = Number(wallet.totalEarnings || earningsMap[trainer.id] || 0);
                   const withdrawn = Number(wallet.withdrawn || 0);
-                  const available = Math.max(0, totalEarnings - withdrawn);
+                  const available = Math.max(0, totalEarnings - withdrawn - (reserved.get(trainer.id) || 0));
                   const pending = pendingMap[trainer.id] || 0;
                   return { trainer, totalEarnings, withdrawn, available, pending };
                 }) : trainerWalletsList.map(w => ({
                   trainer: { id: w.id, fullName: w.trainerName || w.name || 'Unknown', email: w.email || '' },
                   totalEarnings: Number(w.totalEarnings || 0),
                   withdrawn: Number(w.withdrawn || 0),
-                  available: Math.max(0, Number(w.totalEarnings || 0) - Number(w.withdrawn || 0)),
+                  available: Math.max(0, Number(w.totalEarnings || 0) - Number(w.withdrawn || 0) - (reserved.get(w.id) || 0)),
                   pending: pendingMap[w.id] || 0,
                 }));
 
@@ -10081,7 +10084,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                     <h2 className="text-xl font-black text-slate-900">Approve Payout</h2>
                   </div>
                   <p className="text-sm text-slate-400 mt-1 ml-13 pl-0.5">
-                    Enter payment details below before approving the payout for{' '}
+                    Confirm only after transferring the full amount to{' '}
                     <span className="font-semibold text-slate-600">{approvePayoutModal.trainerName || 'Trainer'}</span>.
                   </p>
                 </div>
@@ -10097,7 +10100,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                         type="number"
                         min="1"
                         value={approvePayoutForm.payAmount}
-                        onChange={e => setApprovePayoutForm(f => ({ ...f, payAmount: e.target.value }))}
+                        readOnly
                         className="w-full pl-8 pr-4 py-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-sm font-semibold text-slate-900 outline-none focus:border-emerald-400 focus:bg-white transition-all"
                         placeholder="0.00"
                       />
@@ -10187,30 +10190,10 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                           }
                         }
 
-                        const w = approvePayoutModal;
-                        // Update withdrawal request to approved with payment details
-                        await updateDoc(doc(db, 'bharatam_withdrawal_requests', w.id), {
-                          status: 'approved',
-                          approvedAt: serverTimestamp(),
-                          approvedBy: user?.fullName || 'Super Admin',
-                          paidAmount: Number(approvePayoutForm.payAmount),
-                          utrId: approvePayoutForm.utrId.trim(),
-                          proofUrl,
+                        await withdrawalAction('approve', {
+                          id: approvePayoutModal.id, amount: Number(approvePayoutForm.payAmount),
+                          utrId: approvePayoutForm.utrId.trim(), proofUrl
                         });
-
-                        // Update trainer_wallet withdrawn balance
-                        if (w.trainerId) {
-                          try {
-                            const walletRef = doc(db, 'trainer_wallets', w.trainerId);
-                            const wDoc = await getDoc(walletRef);
-                            if (wDoc.exists()) {
-                              const currentWithdrawn = Number(wDoc.data().withdrawn || 0);
-                              await updateDoc(walletRef, { withdrawn: currentWithdrawn + Number(approvePayoutForm.payAmount), updatedAt: new Date() });
-                            }
-                          } catch (walletErr) {
-                            console.warn('Wallet update failed:', walletErr);
-                          }
-                        }
 
                         setApprovePayoutModal(null);
                         setApprovePayoutForm({ payAmount: '', utrId: '', proofFile: null, proofPreview: '', proofUrl: '' });

@@ -253,11 +253,7 @@ service cloud.firestore {
 
     match /bharatam_withdrawal_requests/{requestId} {
       allow read: if ownTrainerRecord();
-      allow create: if isTrainer() && request.resource.data.trainerId == request.auth.uid &&
-        request.resource.data.status == 'pending' && request.resource.data.amount is number &&
-        request.resource.data.amount > 0 && request.resource.data.createdAt == request.time &&
-        request.resource.data.keys().hasOnly(['trainerId', 'trainerName', 'trainerEmail', 'amount',
-          'bankAccount', 'accountNumber', 'ifscCode', 'bankName', 'upiId', 'status', 'createdAt']);
+      // Trainer requests go through the server balance reservation transaction.
     }
 
     match /bharatam_faqs/{faqId} {

@@ -26,6 +26,7 @@ export async function checkDashboardAccess({ auth, db, course, trainerId, traine
   }
   await setDoc(settings, { commissionRate: 20 });
   await setDoc(wallet, { withdrawn: 0 });
+  await setDoc(withdrawal, { trainerId, amount: 10, status: 'pending', createdAt: serverTimestamp() });
   await setDoc(review, { trainerId, rating: 4 });
   await setDoc(ticket, { studentId: trainerId, answer: 'Test reply', status: 'answered' });
   await setDoc(faq, { clicks: 0 });
@@ -61,7 +62,7 @@ export async function checkDashboardAccess({ auth, db, course, trainerId, traine
   await denied(list('bharatam_support_queries'));
   await updateDoc(ticket, { status: 'solved' });
   await denied(updateDoc(ticket, { answer: 'changed' }));
-  await setDoc(withdrawal, { trainerId, amount: 10, status: 'pending', createdAt: serverTimestamp() });
+  await denied(setDoc(ref('bharatam_withdrawal_requests', 'direct'), { trainerId, amount: 10, status: 'pending', createdAt: serverTimestamp() }));
   assert.equal((await list('bharatam_withdrawal_requests', mine)).size, 1);
   await denied(updateDoc(withdrawal, { status: 'approved' }));
   await denied(updateDoc(course, { approvalStatus: 'approved', isApproved: true }));
