@@ -73,6 +73,16 @@ Run `npm run test:baseline` against the local emulators. The dashboard cases are
 
 Before rollout, compare these rules with the deployed rules and check all clients that create orders, payments, enrollments or payouts. The local rules reserve these writes for trusted services and administrators. Verify any separate learner app and its paid media entitlement checks before deployment. Published media metadata can still be read when both the course and media are approved. The emulator does not validate production index availability.
 
+### Step 8 — Optional Razorpay checkout
+
+Checkout is disabled by default. The integration covers one-time INR course purchases. Use a separate Firebase test project, server-side Application Default Credentials and Razorpay test credentials for staging. Set PAYMENTS_ENABLED=true, FIREBASE_PROJECT_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and a separate RAZORPAY_WEBHOOK_SECRET on the server. Keep all secrets out of Vite. Set VITE_PAYMENTS_ENABLED=true only for a build pointed at that server. Route /api/payments to the server and configure the matching payment.captured webhook at /api/payments/webhook over HTTPS.
+
+The signed-in course recommender sends a course ID to /api/payments/orders. The server reads identity, price and commission and reserves a private checkout_sessions record and checkout_orders record. Private totals are in paise. The webhook verifies the raw signed body and matches the payment against the order. One Firestore transaction marks checkout paid, creates purchases and enrollments records in rupees and updates the course count. Duplicate delivery of the same captured payment is acknowledged. Check My Account Hub, trainer revenue and admin revenue against the same payment ID.
+
+Run npm run test:baseline after installing dependencies at the root and in server. The payment test stubs the provider and authentication boundary and uses real local Firestore transactions. No merchant account is required.
+
+Before production, reconcile historical sales sources and enrollment IDs. Existing enrollments block repeat purchases, including renewals. A changed price or trainer can require checkout session reconciliation. Monitor non-success webhook responses, especially when a course is withdrawn during checkout. Refunds, disputes, subscription renewals, automatic reconciliation and backend protection of paid media remain outside this flow. Verify provider test-mode delivery, trusted media authorization and settlement controls before enabling live charges.
+
 ## Step 4 — Super Admin overview
 
 The overview watches purchases first, then payments, orders and enrollments in that order when earlier collections are empty or unavailable. Only one source contributes at a time. Total Earnings, Revenue Breakdown and the unfiltered Transactions report use the same amount fields. Categories beyond the first three are grouped when there are more than four. The charts cover five rolling weeks. Undated records still contribute to all-time totals.

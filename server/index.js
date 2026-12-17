@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 dotenv.config({ path: '../.env' });
 import express from 'express';
+import { configurePayments } from './payments.js';
 import cors from 'cors';
 import multer from 'multer';
 import fetch from 'node-fetch';
@@ -17,6 +18,7 @@ const upload = multer({
   }
 });
 app.use(cors());
+configurePayments(app, process.env);
 
 const PORT = process.env.PORT || 4000;
 

@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { db } from '../firebase';
 import { collection, addDoc, onSnapshot, getDocs, doc, query, where, or, increment, updateDoc } from 'firebase/firestore';
 import LearnerAccount from './LearnerAccount';
+import CourseCheckout from './CourseCheckout';
 
 const DEFAULT_FAQS = [
   {
@@ -193,13 +194,13 @@ export default function StudentChatbot({ user }) {
   }, [messages, showSupportForm, isTyping]);
 
   // Helper function to simulate high-end typing indicators
-  const replyWithTyping = (text, options = null, delay = 800) => {
+  const replyWithTyping = (text, options = null, delay = 800, offered = []) => {
     setIsTyping(true);
     setTimeout(() => {
       setIsTyping(false);
       setMessages(prev => [
         ...prev,
-        { id: Date.now() + 1, sender: 'bot', text, options }
+        { id: Date.now() + 1, sender: 'bot', text, options, offers: offered.map(c => c.id) }
       ]);
     }, delay);
   };
@@ -335,8 +336,7 @@ export default function StudentChatbot({ user }) {
       const categories = Array.from(new Set(courses.map(c => c.category || c.subject).filter(Boolean)));
       const optList = [...categories, "Show All Courses"];
       if (!categories.length) {
-        replyWithTyping(courses.length ? "Browse all available courses." : "No courses are available right now.",
-          courses.length ? optList : ["Back to Main Menu", "Talk to a Human"]);
+        replyWithTyping("Browse all available courses.", optList);
         return;
       }
       replyWithTyping(
@@ -453,7 +453,7 @@ export default function StudentChatbot({ user }) {
         
         replyWithTyping(
           listText,
-          ["Ask Another Question", "Talk to a Human"]
+          ["Ask Another Question", "Talk to a Human"], 800, courses
         );
       }
       return;
@@ -474,7 +474,7 @@ export default function StudentChatbot({ user }) {
         
         replyWithTyping(
           listText,
-          ["Ask Another Question", "Talk to a Human"]
+          ["Ask Another Question", "Talk to a Human"], 800, matched
         );
       } else {
         replyWithTyping(
@@ -749,6 +749,11 @@ export default function StudentChatbot({ user }) {
                   {/* Quick reply options */}
                   {m.options && m.options.length > 0 && (
                     <div className="flex flex-wrap gap-2 mt-2 max-w-[90%]">
+                      {import.meta.env.VITE_PAYMENTS_ENABLED === 'true' && user?.uid && m.offers?.length > 0 && index === messages.length - 1 && (
+                        <CourseCheckout uid={user.uid} courses={courses.filter(c => m.offers.includes(c.id))}
+                          onComplete={() => replyWithTyping('Payment submitted for verification. Your course will appear after confirmation.',
+                            ['My Enrolled Courses', 'My Orders & Payments'], 0)} />
+                      )}
                       {m.options.map((opt) => (
                         <button
                           key={opt}
