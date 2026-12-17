@@ -3,7 +3,7 @@ import { MessageSquare, X, Send, User, Phone, CheckCircle, HelpCircle, ArrowRigh
 import { motion, AnimatePresence } from 'framer-motion';
 import { db } from '../firebase';
 import { collection, addDoc, onSnapshot, getDocs, doc, query, where, or, increment, updateDoc } from 'firebase/firestore';
-import { displayDate } from '../utils/displayData';
+import LearnerAccount from './LearnerAccount';
 
 const DEFAULT_FAQS = [
   {
@@ -56,8 +56,6 @@ export default function StudentChatbot({ user }) {
   const [isTyping, setIsTyping] = useState(false);
   
   // Account Hub Firebase States
-  const [userEnrollments, setUserEnrollments] = useState([]);
-  const [userOrders, setUserOrders] = useState([]);
   const [trainers, setTrainers] = useState([]);
   const [ads, setAds] = useState([]);
 
@@ -106,7 +104,7 @@ export default function StudentChatbot({ user }) {
     if (!isOpen) return;
     const watch = (name, setItems, ...constraints) =>
       onSnapshot(query(collection(db, name), ...constraints), snapshot => {
-        setItems(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+        setItems(snapshot.docs.map(d => ({ ...d.data(), id: d.id })));
       }, error => {
         console.warn('Could not load ' + name, error);
         setItems([]);
@@ -131,28 +129,6 @@ export default function StudentChatbot({ user }) {
     };
   }, [isOpen]);
 
-  // Fetch user personalized orders & enrollments when signed-in user changes
-  useEffect(() => {
-    setUserEnrollments(null);
-    setUserOrders(null);
-    if (!isOpen || !user?.uid) return;
-  
-    const watch = (name, setItems) => {
-      const q = query(collection(db, name), where("userId", "==", user.uid));
-      return onSnapshot(q, snapshot => {
-        setItems(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
-      }, error => {
-        console.warn('Could not load ' + name, error);
-        setItems(null);
-      });
-    };
-    const stopEnrollments = watch('enrollments', setUserEnrollments);
-    const stopOrders = watch('orders', setUserOrders);
-    return () => {
-      stopEnrollments();
-      stopOrders();
-    };
-  }, [user?.uid, isOpen]);
 
   // Update initial message options when faqs load reactively from Firebase
   useEffect(() => {
@@ -422,42 +398,16 @@ export default function StudentChatbot({ user }) {
       return;
     }
 
-    if (option === "My Enrolled Courses") {
-      if (!user || !user.uid) {
-        replyWithTyping("Please log in to your account first to check your active course enrollments.", ["Back to Main Menu"]);
+    if (option === "My Enrolled Courses" || option === "My Orders & Payments") {
+      if (!user?.uid) {
+        replyWithTyping("Please sign in to view your account.", ["Back to Main Menu"]);
         return;
       }
-      if (!userEnrollments) {
-        replyWithTyping("Your enrollments are unavailable right now. Please try again shortly.", ["Back to Main Menu"]);
-      } else if (userEnrollments.length === 0) {
-        replyWithTyping(
-          "You are not enrolled in any courses yet. Let's find a course that matches your interests!",
-          ["🔍 Course Recommender", "Back to Main Menu"]
-        );
-      } else {
-        const enrollList = "Here are your active course enrollments:\n\n" + 
-          userEnrollments.map((e, idx) => `${idx + 1}. 📖 **${e.courseTitle || courses.find(c => c.id === e.courseId)?.title || 'Course unavailable'}**\n📅 Enrolled: ${displayDate(e.enrolledAt ?? e.createdAt)}`).join('\n\n');
-        
-        replyWithTyping(enrollList, ["Back to Main Menu", "Talk to a Human"]);
-      }
-      return;
-    }
-
-    if (option === "My Orders & Payments") {
-      if (!user || !user.uid) {
-        replyWithTyping("Please log in to your account first to view your recent billing details.", ["Back to Main Menu"]);
-        return;
-      }
-      if (!userOrders) {
-        replyWithTyping("Your orders are unavailable right now. Please try again shortly.", ["Back to Main Menu"]);
-      } else if (userOrders.length === 0) {
-        replyWithTyping("We didn't find any recent billing receipts or purchases under your account.", ["Back to Main Menu"]);
-      } else {
-        const orderList = "Here are your recent payments and invoices:\n\n" + 
-          userOrders.map(o => `🧾 **Receipt Ref**: ${o.orderId || o.id || 'N/A'}\n📚 Course: ${o.courseTitle || 'Course Purchase'}\n💰 Amount Paid: ${o.amount == null ? 'Unavailable' : '₹' + o.amount}\nStatus: ${o.status || 'Unavailable'}`).join('\n\n');
-        
-        replyWithTyping(orderList, ["Back to Main Menu", "Talk to a Human"]);
-      }
+      const billing = option === "My Orders & Payments";
+      setMessages(prev => [...prev, {
+        id: Date.now() + 1, sender: 'bot', owner: user.uid, billing, text: option,
+        options: [billing ? "My Enrolled Courses" : "My Orders & Payments", "Back to Main Menu", "Talk to a Human"]
+      }]);
       return;
     }
 
@@ -781,7 +731,7 @@ export default function StudentChatbot({ user }) {
 
             {/* Chat History */}
             <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-gray-50/50">
-              {messages.map((m) => (
+              {messages.map((m, index) => (
                 <div key={m.id} className={`flex flex-col ${m.sender === 'user' ? 'items-end' : 'items-start'}`}>
                   <div className={`max-w-[85%] rounded-2xl px-4.5 py-3 text-sm font-medium leading-relaxed ${
                     m.sender === 'user'
@@ -791,6 +741,9 @@ export default function StudentChatbot({ user }) {
                       : 'bg-white text-gray-800 border border-gray-100 shadow-sm rounded-tl-none'
                   }`}>
                     <p className="whitespace-pre-line">{m.text}</p>
+                    {m.owner && m.owner === user?.uid && index === messages.length - 1 && (
+                      <LearnerAccount key={m.id} uid={user.uid} courses={courses} billing={m.billing} />
+                    )}
                   </div>
                   
                   {/* Quick reply options */}
