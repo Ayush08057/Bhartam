@@ -73,16 +73,6 @@ Run `npm run test:baseline` against the local emulators. The dashboard cases are
 
 Before rollout, compare these rules with the deployed rules and check all clients that create orders, payments, enrollments or payouts. The local rules reserve these writes for trusted services and administrators. Verify any separate learner app and its paid media entitlement checks before deployment. Published media metadata can still be read when both the course and media are approved. The emulator does not validate production index availability.
 
-### Step 8 — Optional Razorpay checkout
-
-Checkout is disabled by default. The integration covers one-time INR course purchases. Use a separate Firebase test project, server-side Application Default Credentials and Razorpay test credentials for staging. Set PAYMENTS_ENABLED=true, FIREBASE_PROJECT_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and a separate RAZORPAY_WEBHOOK_SECRET on the server. Keep all secrets out of Vite. Set VITE_PAYMENTS_ENABLED=true only for a build pointed at that server. Route /api/payments to the server and configure the matching payment.captured webhook at /api/payments/webhook over HTTPS.
-
-The signed-in course recommender sends a course ID to /api/payments/orders. The server reads identity, price and commission and reserves a private checkout_sessions record and checkout_orders record. Private totals are in paise. The webhook verifies the raw signed body and matches the payment against the order. One Firestore transaction marks checkout paid, creates purchases and enrollments records in rupees and updates the course count. Duplicate delivery of the same captured payment is acknowledged. Check My Account Hub, trainer revenue and admin revenue against the same payment ID.
-
-Run npm run test:baseline after installing dependencies at the root and in server. The payment test stubs the provider and authentication boundary and uses real local Firestore transactions. No merchant account is required.
-
-Before production, reconcile historical sales sources and enrollment IDs. Existing enrollments block repeat purchases, including renewals. A changed price or trainer can require checkout session reconciliation. Monitor non-success webhook responses, especially when a course is withdrawn during checkout. Refunds, disputes, subscription renewals, automatic reconciliation and backend protection of paid media remain outside this flow. Verify provider test-mode delivery, trusted media authorization and settlement controls before enabling live charges.
-
 ## Step 4 — Super Admin overview
 
 The overview watches purchases first, then payments, orders and enrollments in that order when earlier collections are empty or unavailable. Only one source contributes at a time. Total Earnings, Revenue Breakdown and the unfiltered Transactions report use the same amount fields. Categories beyond the first three are grouped when there are more than four. The charts cover five rolling weeks. Undated records still contribute to all-time totals.
@@ -98,3 +88,27 @@ The trainer signs in and sees their own courses, approvals, earnings and learner
 Revenue uses the first nonempty trainer history source in the same order as Step 4. Completed credits use the transaction commission, then the course rate, then the global rate. Missing sale status keeps the legacy completed default. Pending requests reserve funds and rejected requests release them. A completed payout linked through withdrawalRequestId or requestId replaces its matching request in the history. The dashboard no longer adds sample balances.
 
 Before rollout, verify that sales collections are alternatives, confirm payment status values, and reconcile payouts with requests. Independent sales split across collections could be omitted. Unlinked payouts could duplicate an approved request. Client-side checks do not enforce the available balance across devices. A trusted backend must validate and reserve funds before real settlement.
+
+## Step 8 — Optional Razorpay checkout
+
+Checkout is disabled by default. The integration covers one-time INR course purchases. Use a separate Firebase test project, server-side Application Default Credentials and Razorpay test credentials for staging. Set PAYMENTS_ENABLED=true, FIREBASE_PROJECT_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and a separate RAZORPAY_WEBHOOK_SECRET on the server. Keep all secrets out of Vite. Set VITE_PAYMENTS_ENABLED=true only for a build pointed at that server. Route /api/payments to the server and configure the matching payment.captured webhook at /api/payments/webhook over HTTPS.
+
+The signed-in course recommender sends a course ID to /api/payments/orders. The server reads identity, price and commission and reserves a private checkout_sessions record and checkout_orders record. Private totals are in paise. The webhook verifies the raw signed body and matches the payment against the order. One Firestore transaction marks checkout paid, creates purchases and enrollments records in rupees and updates the course count. Duplicate delivery of the same captured payment is acknowledged. Check My Account Hub, trainer revenue and admin revenue against the same payment ID.
+
+Run npm run test:baseline after installing dependencies at the root and in server. The payment test stubs the provider and authentication boundary and uses real local Firestore transactions. No merchant account is required.
+
+Before production, reconcile historical sales sources and enrollment IDs. Existing enrollments block repeat purchases, including renewals. A changed price or trainer can require checkout session reconciliation. Monitor non-success webhook responses, especially when a course is withdrawn during checkout. Refunds, disputes, subscription renewals, automatic reconciliation and backend protection of paid media remain outside this flow. Verify provider test-mode delivery, trusted media authorization and settlement controls before enabling live charges.
+
+## Step 9 — Learner access and progress (local rules)
+
+My Account Hub → My Enrolled Courses → View materials links the active enrollment to learning_progress/{uid}/courses/{courseId}. This private pointer does not grant access by itself. Firestore checks the enrollment owner, course, dates, status and account on protected video and PDF reads. The trainer and admin paths remain available. Public previews require isFree set to true. The client tracks the last opened lesson and manual completion, independent of playback time. Removing a lesson removes it from the displayed total.
+
+Before publishing the local rules, check any other learner clients for the same enrollment pointer and convert enrollment date strings to Firestore timestamps or epoch milliseconds. Verify that course documents do not include embedded paid URLs. Restrict the storage origin and issue short-lived playback URLs before relying on revocation for media already shared. These rules protect Firestore reads, not external CDN links. Completion is learner-reported and is unsuitable as independent evidence for certification.
+
+## Step 10 — Practice quizzes
+
+Trainers use Assessment Questions on the existing course form. Empty placeholders are skipped. Each populated question needs four distinct options and one correct choice. The passing percentage defaults to 70 and zero minutes means untimed.
+
+Learners open My Account Hub → My Enrolled Courses → View materials → Start quiz. Answers save under the learner's course progress, in a practice document keyed by quiz version. The latest attempt resumes when reopened. A retake replaces that version's previous attempt. Time runs from the stored start time even while the panel is closed. When a timed quiz is reopened after expiry, the browser submits the saved answers. Unanswered questions count as incorrect.
+
+Deploy the matching Firestore rules alongside the learner client after staging tests. The answer key is still embedded in published course data and scoring runs in the browser. These are practice results. Keep them separate from official assessments and certification decisions.

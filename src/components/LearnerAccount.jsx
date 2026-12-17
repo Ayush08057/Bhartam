@@ -1,35 +1,80 @@
 import { useEffect, useState } from 'react';
-import { collection, onSnapshot, or, query, where } from 'firebase/firestore';
+import { arrayRemove, arrayUnion, collection, doc, onSnapshot, or, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
 import { db } from '../firebase';
-import { groupEnrollments, materialUrl } from '../utils/courseAccess';
+import { groupEnrollments, lessonProgress, materialUrl } from '../utils/courseAccess';
 import { displayDate } from '../utils/displayData';
+import CoursePractice from './CoursePractice';
 
-function Materials({ courseId }) {
+function Materials({ courseId, uid, enrollmentId }) {
   const [files, setFiles] = useState({});
+  const [progress, setProgress] = useState(null);
+  const [error, setError] = useState('');
+  const ref = doc(db, 'learning_progress', uid, 'courses', courseId);
+  function save(fields) {
+    setError('');
+    return setDoc(ref, { ...fields, enrollmentId, updatedAt: serverTimestamp() }, { merge: true })
+      .catch(() => setError('Progress could not be saved. Check your connection and enrollment.'));
+  }
   useEffect(() => {
+    const target = doc(db, 'learning_progress', uid, 'courses', courseId);
+    let closed = false;
+    let stop;
+    setDoc(target, { enrollmentId, updatedAt: serverTimestamp() }, { merge: true }).then(() => {
+      if (closed) return;
+      stop = onSnapshot(target, snap => setProgress(snap.data()), () => {
+        setError('Progress unavailable. Reopen your materials.');
+        setProgress(null);
+      });
+    }).catch(() => {
+      if (!closed) setError('Unable to verify enrollment. Reopen your materials or contact support.');
+    });
+    return () => { closed = true; stop?.(); };
+  }, [uid, courseId, enrollmentId]);
+  const ready = Boolean(progress);
+  useEffect(() => {
+    if (!ready) return;
     const stops = ['videos', 'pdfs'].map(kind => {
       const source = collection(db, 'bharatam_courses', courseId, kind);
       const approved = or(where('approvalStatus', '==', 'approved'), where('status', '==', 'active'));
       return onSnapshot(query(source, approved), snapshot => {
         const rows = snapshot.docs.map(d => ({ ...d.data(), id: d.id }))
           .sort((a, b) => (a.order || 0) - (b.order || 0))
-          .map(item => ({ ...item, href: materialUrl(item) })).filter(item => item.href);
+          .map(item => ({ ...item, key: kind + '/' + item.id, href: materialUrl(item) })).filter(item => item.href);
         setFiles(prev => ({ ...prev, [kind]: rows }));
       }, () => setFiles(prev => ({ ...prev, [kind]: null })));
     });
     return () => stops.forEach(stop => stop());
-  }, [courseId]);
-  return ['videos', 'pdfs'].map(kind => {
+  }, [courseId, ready]);
+  if (!ready) return <p>{error || 'Checking enrollment…'}</p>;
+  const lessons = [...(files.videos || []), ...(files.pdfs || [])];
+  const { completed, resume, done } = lessonProgress(lessons, progress);
+  const title = item => item.fileName || item.title || (item.key.startsWith('videos/') ? 'Watch video' : 'Open PDF');
+  const link = (item, label) => (
+    <a className="block text-orange-600 underline break-words" href={item.href}
+      onClick={() => save({ lastOpened: item.key })} target="_blank" rel="noopener noreferrer">{label}</a>
+  );
+  return <>
+    {error && <p role="alert">{error}</p>}
+    {files.videos && files.pdfs && lessons.length > 0 && <>
+      <p>{completed} of {lessons.length} completed</p>
+      {resume && (progress.lastOpened || completed > 0) && link(resume, 'Resume · ' + title(resume))}
+    </>}
+    {['videos', 'pdfs'].map(kind => {
     const items = files[kind];
     if (!items) return <p key={kind}>{items === null ? 'Unable to load' : 'Loading'} {kind}.</p>;
     if (!items.length) return <p key={kind}>No published {kind} available.</p>;
     return items.map(item => (
-      <a key={kind + item.id} className="block text-orange-600 underline break-words"
-        href={item.href} target="_blank" rel="noopener noreferrer">
-        {item.fileName || item.title || (kind === 'videos' ? 'Watch video' : 'Open PDF')}
-      </a>
+      <div key={item.key} className="mt-2">
+        {link(item, title(item))}
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={done.has(item.key)} aria-label={'Completed ' + title(item)}
+            onChange={e => save({ completed: e.target.checked ? arrayUnion(item.key) : arrayRemove(item.key) })} />
+          {done.has(item.key) ? 'Completed' : 'Mark complete'}
+        </label>
+      </div>
     ));
-  });
+    })}
+  </>;
 }
 
 export default function LearnerAccount({ uid, courses, billing }) {
@@ -88,7 +133,11 @@ export default function LearnerAccount({ uid, courses, billing }) {
           setNow(Date.now());
           setSelected(selected === id ? null : id);
         }}>{selected === id ? 'Hide materials' : 'View materials'}</button>}
-        {state === 'Active' && selected === id && <Materials key={id} courseId={id} />}
+        {state === 'Active' && selected === id && <Materials key={row.id} courseId={id} uid={uid} enrollmentId={row.id} />}
+        {state === 'Active' && selected === id && (
+          <CoursePractice key={'practice-' + row.id} uid={uid} courseId={id} enrollmentId={row.id}
+            assessment={courses.find(c => c.id === id)?.assessment} />
+        )}
       </div>
     ))}
   </div>;

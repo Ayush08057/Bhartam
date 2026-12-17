@@ -1,6 +1,30 @@
 import test from 'node:test';
+import { grade, prepareAssessment, secondsLeft } from '../src/utils/assessment.js';
+
+test('practice quizzes skip placeholders, validate questions and grade without rounding up', () => {
+  const question = { questionText: 'First?', options: ['A', 'B', 'C', 'D'], correctOption: 'A' };
+  assert.equal(prepareAssessment({ questions: [{}] }), null);
+  assert.throws(() => prepareAssessment({ questions: [{ ...question, options: [] }] }));
+  const quiz = prepareAssessment({ questions: [question, question, question], passingPercentage: 67, timeLimit: 1 });
+  assert.equal(grade(quiz, { 0: 0, 1: 0 }).passed, false);
+  assert.equal(grade(quiz, [0, 0, 0]).passed, true);
+  assert.equal(secondsLeft(quiz, 1000, 60000), 1);
+  assert.equal(secondsLeft(quiz, 1000, 61001), 0);
+  assert.equal(secondsLeft({ minutes: 0 }, 0, 61001), null);
+});
 import assert from 'node:assert/strict';
-import { accessState, groupEnrollments, materialUrl } from '../src/utils/courseAccess.js';
+import { accessState, groupEnrollments, materialUrl, lessonProgress } from '../src/utils/courseAccess.js';
+
+test('resume skips completed or removed materials and separates video and PDF IDs', () => {
+  const lessons = [{ key: 'videos/a' }, { key: 'pdfs/a' }];
+  const progress = { completed: ['removed'], lastOpened: 'pdfs/a' };
+  assert.equal(lessonProgress(lessons, progress).resume, lessons[1]);
+  progress.completed.push('pdfs/a');
+  assert.equal(lessonProgress(lessons, progress).completed, 1);
+  assert.equal(lessonProgress(lessons, progress).resume, lessons[0]);
+  progress.completed.push('videos/a');
+  assert.equal(lessonProgress(lessons, progress).resume, undefined);
+});
 
 const course = { id: 'a', approvalStatus: 'approved', title: 'Physics' };
 const row = { id: 'enrolled', courseId: 'a', status: 'active' };

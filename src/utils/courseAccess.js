@@ -1,5 +1,15 @@
 import { courseStatus } from './adminOverview.js';
 
+export function lessonProgress(lessons, progress) {
+  const done = new Set(progress?.completed || []);
+  const remaining = lessons.filter(item => !done.has(item.key));
+  return {
+    completed: lessons.length - remaining.length,
+    resume: remaining.find(item => item.key === progress?.lastOpened) || remaining[0],
+    done
+  };
+}
+
 function time(value) {
   return value?.seconds != null ? value.seconds * 1000 : new Date(value).getTime();
 }

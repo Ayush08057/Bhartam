@@ -1,4 +1,5 @@
 import { saveReview } from '../utils/courseReview';
+import { prepareAssessment } from '../utils/assessment';
 import { useState, useEffect, useMemo } from 'react';
 import { LogOut, User, Phone, Building, CreditCard, Save, Wallet, Users, Library, BarChart2, BookOpen, Plus, Upload, ArrowLeft, ArrowRight, ChevronDown, Video, FileText, Trash2, CheckCircle, Users as Users2, Clock, File, Image, History, TrendingUp, CheckCircle as CheckCircle2, Camera, Mail, Search, SlidersHorizontal, Download, ExternalLink, Eye, EyeOff, ChevronRight, Check, Percent, TrendingDown, MessageSquare, Award } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -847,6 +848,10 @@ export default function StaffPortal({ user, onLogout }) {
 
   const handleCreateCourse = async (status) => {
     if (isSaving) return;
+    if (status !== 'Draft') {
+      try { prepareAssessment(newCourseForm.assessment); }
+      catch (error) { alert(error.message); return; }
+    }
     if (!newCourseForm.title.trim() || !newCourseForm.category.trim()) {
       alert('Please fill in Course Title and Category');
       return;
@@ -3605,7 +3610,7 @@ export default function StaffPortal({ user, onLogout }) {
                                 type="number"
                                 min="0"
                                 max="100"
-                                value={newCourseForm.assessment?.passingPercentage || 70}
+                                value={newCourseForm.assessment?.passingPercentage ?? 70}
                                 onChange={(e) => handleAssessmentChange(curr => ({
                                   ...curr,
                                   passingPercentage: Number(e.target.value)

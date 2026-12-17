@@ -116,6 +116,52 @@ service cloud.firestore {
         request.resource.data.repliedAt == request.time;
     }
 
+    // The progress document points to an enrollment. Only the enrollment
+    // itself grants access, and it is checked again on every media read.
+    function activeEnrollment(id, courseId) {
+      let row = get(/databases/$(database)/documents/enrollments/$(id)).data;
+      let end = row.get('expiresAt', row.get('expiryDate', row.get('validUntil', row.get('endDate', null))));
+      let start = row.get('startsAt', null);
+      return row.userId == request.auth.uid &&
+        row.get('courseId', row.get('course_id', '')) == courseId &&
+        row.get('status', row.get('enrollmentStatus', 'active')).lower() in
+          ['active', 'enrolled', 'approved', 'completed', 'paid', 'success', 'successful'] &&
+        row.get('isActive', true) == true && row.get('isBlocked', false) == false &&
+        row.get('revoked', false) == false && row.get('revokedAt', null) == null &&
+        (start == null || (start is timestamp && start <= request.time) ||
+          (start is number && start <= request.time.toMillis())) &&
+        (end == null || (end is timestamp && end > request.time) ||
+          (end is number && end > request.time.toMillis()));
+    }
+
+    match /learning_progress/{uid}/courses/{courseId} {
+      function owner() {
+        return isAuthenticated() && request.auth.uid == uid && myProfile().get('isBlocked', false) == false;
+      }
+      allow get: if owner();
+      match /practice/{version} {
+        allow get: if owner();
+        allow create, update: if owner() &&
+          activeEnrollment(request.resource.data.enrollmentId, courseId) &&
+          request.resource.data.keys().hasOnly(['enrollmentId', 'startedAt', 'submittedAt', 'answers']) &&
+          request.resource.data.answers is map &&
+          request.resource.data.startedAt is timestamp &&
+          (request.resource.data.submittedAt == null || request.resource.data.submittedAt == request.time) &&
+          ((request.resource.data.startedAt == request.time &&
+            request.resource.data.answers.size() == 0 && request.resource.data.submittedAt == null &&
+            (resource == null || resource.data.submittedAt != null)) ||
+           (resource != null && resource.data.submittedAt == null &&
+            request.resource.data.startedAt == resource.data.startedAt));
+      }
+      allow create, update: if owner() &&
+        request.resource.data.keys().hasOnly(['enrollmentId', 'completed', 'lastOpened', 'updatedAt']) &&
+        request.resource.data.enrollmentId is string &&
+        request.resource.data.get('completed', []) is list &&
+        request.resource.data.get('lastOpened', '') is string &&
+        request.resource.data.updatedAt == request.time &&
+        activeEnrollment(request.resource.data.enrollmentId, courseId);
+    }
+
     match /bharatam_courses/{courseId} {
       function unpublished(data) {
         return data.get('approvalStatus', 'draft') in ['draft', 'pending'] &&
@@ -150,10 +196,18 @@ service cloud.firestore {
         function ownsCourse() {
           return isTrainer() && parentCourse().trainerId == request.auth.uid;
         }
+        function enrolled() {
+          let progress = get(/databases/$(database)/documents/learning_progress/$(request.auth.uid)/courses/$(courseId)).data;
+          return myProfile().get('isBlocked', false) == false &&
+            activeEnrollment(progress.enrollmentId, courseId);
+        }
         allow read: if mediaCollection() && (isSuperAdmin() || ownsCourse() ||
           ((parentCourse().get('approvalStatus', '') == 'approved' ||
-            parentCourse().get('status', '') == 'Approved') &&
-           (resource.data.approvalStatus == 'approved' || resource.data.status == 'active')));
+            (!('approvalStatus' in parentCourse()) && parentCourse().get('status', '') == 'Approved')) &&
+           parentCourse().get('isApproved', true) == true &&
+           (resource.data.approvalStatus == 'approved' || resource.data.status == 'active') &&
+           (kind in ['images', 'achievements'] || resource.data.get('isFree', false) == true ||
+             (isAuthenticated() && enrolled()))));
         allow create: if mediaCollection() && (isSuperAdmin() ||
           (ownsCourse() && unpublished(request.resource.data)));
         allow update: if mediaCollection() && (isSuperAdmin() ||

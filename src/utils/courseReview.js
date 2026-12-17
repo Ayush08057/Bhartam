@@ -1,5 +1,6 @@
 import { collection, getDocFromServer, getDocsFromServer, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { courseStatus } from './adminOverview.js';
+import { prepareAssessment } from './assessment.js';
 
 const kinds = ['videos', 'pdfs', 'achievements'];
 const approved = item => item.approvalStatus === 'approved' || ['Approved', 'active'].includes(item.status);
@@ -31,6 +32,7 @@ export async function saveReview(ref, course, decision, commission) {
   const [current, ...snapshots] = await Promise.all([getDocFromServer(ref),
     ...kinds.map(kind => getDocsFromServer(collection(ref, kind)))]);
   const data = current.data();
+  if (decision !== 'rejected') prepareAssessment(data?.assessment);
   if (!data || data.approvalStatus !== course.approvalStatus ||
       data.updatedAt?.seconds !== course.updatedAt?.seconds ||
       data.updatedAt?.nanoseconds !== course.updatedAt?.nanoseconds) {
