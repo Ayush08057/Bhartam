@@ -55,7 +55,7 @@ const getNextMediaOrder = (items = []) => {
   return Math.max(maxOrder, items.length) + 1;
 };
 
-export default function StaffPortal({ user, onLogout }) {
+export default function StaffPortal({ user, onLogout, tickets }) {
   const [activeTab, setActiveTab] = useState('insights');
   const [profileData, setProfileData] = useState({
     fullName: user?.fullName || "",
@@ -3375,7 +3375,7 @@ export default function StaffPortal({ user, onLogout }) {
             </div>
           </div>
           <NotificationBell key={user.uid} uid={user.uid} courses={courses} sales={sales}
-            withdrawals={requests} navigate={setActiveTab} />
+            withdrawals={requests} tickets={tickets} navigate={setActiveTab} />
           <button onClick={onLogout} className="md:hidden p-2.5 bg-white shadow-sm text-red-500 rounded-xl">
             <LogOut className="w-5 h-5" />
           </button>

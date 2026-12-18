@@ -280,10 +280,16 @@ service cloud.firestore {
       allow read, write: if isSuperAdmin();
       allow read: if isTrainer() && resource.data.studentId == request.auth.uid;
       allow create: if isTrainer() && request.resource.data.studentId == request.auth.uid &&
-        request.resource.data.status == 'pending' && request.resource.data.answer == '';
+        request.resource.data.status == 'pending' && request.resource.data.answer == '' &&
+        request.resource.data.question is string && request.resource.data.question.size() > 0 &&
+        request.resource.data.get('createdAt', request.time) == request.time &&
+        request.resource.data.keys().hasOnly(['studentId', 'studentName', 'studentContact', 'question',
+          'answer', 'status', 'createdAt']);
       allow update: if isTrainer() && resource.data.studentId == request.auth.uid &&
         resource.data.status == 'answered' && request.resource.data.status == 'solved' &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['updatedAt']) ||
+          request.resource.data.updatedAt == request.time);
     }
 
     // Default deny for all other collections

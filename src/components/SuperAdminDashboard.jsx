@@ -1,3 +1,4 @@
+import { changeTicket, filterTickets } from '../utils/supportTickets';
 import { withdrawalAction } from '../utils/withdrawals';
 import NotificationBell from './NotificationBell';
 import { needsReview, saveReview } from '../utils/courseReview';
@@ -98,7 +99,7 @@ import { watchPurchases, enrollmentTotal, revenueBreakdown, recentUploads, cours
 import { weeklySeries, webinarAttendees, capacityLabel } from '../utils/displayData';
 import { courseUpdates } from '../utils/collectionReads';
 
-export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }) {
+export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, tickets }) {
   const [activeTab, setActiveTab] = useState('overview');
   const [approvalTab, setApprovalTab] = useState('all'); // all, pending, approved_courses
   const [peopleTab, setPeopleTab] = useState('students'); // 'all' | 'students' | 'trainers'
@@ -399,12 +400,13 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
   const [previewModal, setPreviewModal] = useState({ open: false, url: '', title: '', mediaType: '' });
 
   // Support & FAQ States
-  const [supportQueries, setSupportQueries] = useState([]);
+  const supportQueries = tickets || [];
   const [supportFaqs, setSupportFaqs] = useState([]);
   const [selectedQueryId, setSelectedQueryId] = useState(null);
   const [queryFilter, setQueryFilter] = useState('all');
   const [querySearch, setQuerySearch] = useState('');
-  const [replyQueryId, setReplyQueryId] = useState(null); // ID of ticket currently replying to
+  const filteredTickets = filterTickets(supportQueries, queryFilter, querySearch);
+  const [ticketBusy, setTicketBusy] = useState(false);
   const [replyText, setReplyText] = useState('');
   const [newFaqForm, setNewFaqForm] = useState({ question: '', answer: '', category: 'general' });
   const [isFaqFormOpen, setIsFaqFormOpen] = useState(false);
@@ -786,20 +788,6 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
       setTrainerWalletsList([]);
     });
 
-    // Fetch support queries
-    const unsubscribeSupportQueries = onSnapshot(collection(db, "bharatam_support_queries"), (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      data.sort((a, b) => {
-        const aT = new Date(a.createdAt || 0).getTime();
-        const bT = new Date(b.createdAt || 0).getTime();
-        return bT - aT;
-      });
-      setSupportQueries(data);
-    }, (err) => {
-      console.error('Error fetching support queries:', err);
-      setSupportQueries([]);
-    });
-
     // Fetch FAQs
     const unsubscribeSupportFaqs = onSnapshot(collection(db, "bharatam_faqs"), (snapshot) => {
       const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -931,7 +919,6 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
       unsubscribePayouts();
       unsubscribeWithdrawals();
       unsubscribeTrainerWallets();
-      unsubscribeSupportQueries();
       unsubscribeSupportFaqs();
       unsubscribeSettings();
       unsubscribePolicies();
@@ -1893,20 +1880,16 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
   };
 
   // ── Support & FAQ Handlers ────────────────────────────────────────────
-  const handleReplyQuery = async (queryId) => {
-    if (!replyText.trim()) return;
+  const handleTicketAction = async (ticket, action) => {
+    if (ticketBusy || (action === 'answer' && !replyText.trim())) return;
+    setTicketBusy(true);
     try {
-      await updateDoc(doc(db, 'bharatam_support_queries', queryId), {
-        answer: replyText.trim(),
-        status: 'answered',
-        answeredAt: new Date().toISOString(),
-        answeredBy: user?.fullName || 'Support Team',
-      });
-      setReplyQueryId(null);
+      await changeTicket(db, ticket, action, replyText, user?.fullName);
       setReplyText('');
-    } catch (err) {
-      console.error('Failed to reply:', err);
-      alert('Failed to send reply: ' + err.message);
+    } catch (error) {
+      alert('Could not update this ticket. ' + error.message);
+    } finally {
+      setTicketBusy(false);
     }
   };
 
@@ -1923,17 +1906,6 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
     }
   };
 
-  const handleToggleSolvedQuery = async (queryId, currentStatus) => {
-    try {
-      const nextStatus = currentStatus === 'solved' ? 'pending' : 'solved';
-      await updateDoc(doc(db, 'bharatam_support_queries', queryId), {
-        status: nextStatus
-      });
-    } catch (err) {
-      console.error('Failed to update query status:', err);
-      alert('Failed to update status: ' + err.message);
-    }
-  };
 
   const handleAddFaq = async () => {
     if (!newFaqForm.question.trim() || !newFaqForm.answer.trim()) return;
@@ -4481,7 +4453,15 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
               </div>
               <div className="flex items-center gap-3 sm:gap-4">
                 <NotificationBell key={user.uid} uid={user.uid} admin courses={coursesList}
-                  sales={purchasesList} withdrawals={withdrawalsList} navigate={tab => {
+                  sales={purchasesList} withdrawals={withdrawalsList} tickets={tickets} navigate={(tab, ticketId) => {
+                    if (tab === 'support') {
+                      setQueryFilter('all');
+                      setQuerySearch('');
+                      setSelectedQueryId(ticketId);
+                      setReplyText('');
+                      setActiveTab('support');
+                      return;
+                    }
                     if (tab === 'approvals') return openCourses('all');
                     if (tab === 'transactions') return openRevenueReport();
                     setWithdrawalStatusFilter('all');
@@ -5566,7 +5546,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                       <div>
                         <h2 className="text-xl font-black text-gray-900">Support &amp; FAQs</h2>
                         <p className="text-sm text-gray-400 font-medium">
-                          {supportQueries.filter(q => q.status !== 'answered').length} pending queries &middot; {supportFaqs.length} FAQs
+                          {supportQueries.filter(q => q.status === 'pending').length} pending queries &middot; {supportFaqs.length} FAQs
                         </p>
                       </div>
                     </div>
@@ -5636,36 +5616,13 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
 
                         {/* Ticket list scroll area */}
                         <div className="flex-1 overflow-y-auto max-h-[420px] p-2 space-y-1">
-                          {supportQueries.filter(q => {
-                            if (queryFilter === 'pending' && q.status !== 'pending' && q.status) return false;
-                            if (queryFilter === 'pending' && !q.status && q.answer) return false; // Edge cases
-                            if (queryFilter === 'answered' && q.status !== 'answered') return false;
-                            if (queryFilter === 'solved' && q.status !== 'solved') return false;
-                            if (querySearch.trim() !== '') {
-                              const s = querySearch.toLowerCase();
-                              return (q.studentName || '').toLowerCase().includes(s) || 
-                                     (q.studentContact || '').toLowerCase().includes(s) || 
-                                     (q.question || '').toLowerCase().includes(s);
-                            }
-                            return true;
-                          }).length === 0 ? (
+                          {filteredTickets.length === 0 ? (
                             <div className="p-8 text-center text-slate-400">
                               <Inbox className="w-8 h-8 mx-auto mb-2 text-slate-300" />
-                              <p className="text-xs font-bold">No matching tickets</p>
+                              <p className="text-xs font-bold">{tickets === null ? 'Loading tickets...' : tickets === undefined ? 'Tickets unavailable. Please try again.' : 'No matching tickets'}</p>
                             </div>
                           ) : (
-                            supportQueries.filter(q => {
-                              if (queryFilter === 'pending' && q.status !== 'pending' && q.status) return false;
-                              if (queryFilter === 'answered' && q.status !== 'answered') return false;
-                              if (queryFilter === 'solved' && q.status !== 'solved') return false;
-                              if (querySearch.trim() !== '') {
-                                const s = querySearch.toLowerCase();
-                                return (q.studentName || '').toLowerCase().includes(s) || 
-                                       (q.studentContact || '').toLowerCase().includes(s) || 
-                                       (q.question || '').toLowerCase().includes(s);
-                              }
-                              return true;
-                            }).map(q => {
+                            filteredTickets.map(q => {
                               const isSelected = selectedQueryId === q.id;
                               let statusPill = 'bg-amber-50 text-amber-600 border border-amber-100';
                               if (q.status === 'answered') statusPill = 'bg-emerald-50 text-emerald-600 border border-emerald-100';
@@ -5674,7 +5631,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                               return (
                                 <button
                                   key={q.id}
-                                  onClick={() => { setSelectedQueryId(q.id); setReplyText(''); }}
+                                  disabled={ticketBusy} onClick={() => { setSelectedQueryId(q.id); setReplyText(''); }}
                                   className={`w-full text-left p-3 rounded-xl transition-all flex flex-col gap-1.5 ${
                                     isSelected 
                                       ? 'bg-orange-50/50 border-l-4 border-l-orange-500 border border-slate-100 shadow-sm' 
@@ -5782,7 +5739,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                                 {ticket.answer && (
                                   <div className="flex flex-col items-end gap-1 max-w-[85%] ml-auto">
                                     <div className="p-3.5 bg-orange-500 text-white rounded-2xl rounded-tr-none text-xs font-semibold leading-relaxed break-words shadow-sm">
-                                      {ticket.answer}
+                                      {ticket.status === 'pending' && 'Previous reply: '}{ticket.answer}
                                     </div>
                                     <span className="text-[9px] text-slate-400 font-semibold pr-1">
                                       {ticket.answeredBy || 'Support Team'} &middot; {ticket.answeredAt ? new Date(ticket.answeredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
@@ -5808,12 +5765,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                                         rows={2}
                                         placeholder={isAnswered ? "Update your reply to the student..." : "Type your reply to the student..."}
                                         value={replyText}
-                                        onChange={e => setReplyText(e.target.value)}
+                                        disabled={ticketBusy} onChange={e => setReplyText(e.target.value)}
                                         className="flex-1 bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-medium text-slate-800 placeholder:text-slate-300 outline-none focus:border-orange-400 transition-all resize-none shadow-sm"
                                       />
                                       <button
-                                        onClick={() => handleReplyQuery(ticket.id)}
-                                        disabled={!replyText.trim()}
+                                        onClick={() => handleTicketAction(ticket, 'answer')}
+                                        disabled={ticketBusy || !replyText.trim()}
                                         className="px-4 bg-orange-500 hover:bg-orange-600 disabled:opacity-40 text-white text-xs font-bold rounded-xl transition-all active:scale-95 flex items-center justify-center shadow-md shadow-orange-100 self-stretch"
                                       >
                                         Send Reply
@@ -5822,14 +5779,14 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                                     
                                     <div className="flex gap-2 justify-end">
                                       <button
-                                        onClick={() => handleToggleSolvedQuery(ticket.id, ticket.status)}
+                                        disabled={ticketBusy} onClick={() => handleTicketAction(ticket, 'solve')}
                                         className="px-3.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5"
                                       >
                                         <CheckCircle className="w-3.5 h-3.5 text-emerald-500" />
                                         Mark as Solved
                                       </button>
                                       <button
-                                        onClick={() => handleDeleteQuery(ticket.id)}
+                                        disabled={ticketBusy} onClick={() => handleDeleteQuery(ticket.id)}
                                         className="px-3.5 py-2 border border-red-100 bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5"
                                       >
                                         <Trash2 className="w-3.5 h-3.5 text-red-500" />
@@ -5840,14 +5797,14 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany }
                                 ) : (
                                   <div className="flex gap-2 justify-end">
                                     <button
-                                      onClick={() => handleToggleSolvedQuery(ticket.id, ticket.status)}
+                                      disabled={ticketBusy} onClick={() => handleTicketAction(ticket, 'reopen')}
                                       className="px-3.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5"
                                     >
                                       <Clock className="w-3.5 h-3.5 text-amber-500" />
                                       Reopen Ticket
                                     </button>
                                     <button
-                                      onClick={() => handleDeleteQuery(ticket.id)}
+                                      disabled={ticketBusy} onClick={() => handleDeleteQuery(ticket.id)}
                                       className="px-3.5 py-2 border border-red-100 bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5"
                                     >
                                       <Trash2 className="w-3.5 h-3.5 text-red-500" />

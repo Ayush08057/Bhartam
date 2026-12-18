@@ -8,12 +8,24 @@ import StudentChatbot from './components/StudentChatbot.jsx';
 import { motion, AnimatePresence } from 'framer-motion';
 
 import { auth, db } from './firebase';
+import { watchSupport } from './utils/supportTickets';
 import { portalSession, saveSession, restoreSession, endSession, adminProfile } from './utils/portalSession';
 
 function App() {
   const [page, setPage] = useState('loading');
   const [user, setUser] = useState(null);
   const [previewOwner, setPreviewOwner] = useState(null);
+  const [support, setSupport] = useState(null);
+  const uid = user?.uid;
+  const hasSupport = !!uid && (page === 'staff_portal' || page === 'admin_dashboard');
+  const tickets = support?.uid === uid && support?.page === page ? support.tickets : null;
+
+  useEffect(() => {
+    if (!hasSupport) return;
+    return watchSupport(db, uid, page === 'admin_dashboard',
+      rows => setSupport({ uid, page, tickets: rows }),
+      () => setSupport({ uid, page, tickets: undefined }));
+  }, [uid, page, hasSupport]);
 
   useEffect(() => {
     let active = true;
@@ -88,17 +100,16 @@ function App() {
           ) : page === 'signup' ? (
             <SignUp onSwitch={setPage} onLoginSuccess={handleLoginSuccess} />
           ) : page === 'staff_portal' ? (
-            <StaffPortal user={user} onLogout={handleLogout} />
+            <StaffPortal user={user} onLogout={handleLogout} tickets={tickets} />
           ) : page === 'admin_dashboard' ? (
-            <SuperAdminDashboard onPreviewCompany={previewCompany} user={user} onLogout={handleLogout} />
+            <SuperAdminDashboard onPreviewCompany={previewCompany} user={user} onLogout={handleLogout} tickets={tickets} />
           ) : page === 'company_portal' ? (
             <CompanyPortal user={user} onLogout={handleLogout} onBack={previewOwner ? returnToAdmin : undefined} />
           ) : null}
         </motion.div>
       </AnimatePresence>
-      {user && (['trainer', 'admin', 'superadmin'].includes((user.role || '').toString().toLowerCase())) &&
-        (page === 'staff_portal' || page === 'admin_dashboard') && (
-        <StudentChatbot user={user} />
+      {hasSupport && (
+        <StudentChatbot key={uid} user={user} tickets={Array.isArray(tickets) ? tickets.filter(t => t.studentId === uid) : tickets} />
       )}
     </div>
   );

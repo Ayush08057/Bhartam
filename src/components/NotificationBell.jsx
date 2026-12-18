@@ -4,7 +4,7 @@ import { collection, doc, onSnapshot, query, runTransaction, where } from 'fireb
 import { db } from '../firebase';
 import { notificationFeed } from '../utils/notifications';
 
-export default function NotificationBell({ uid, admin = false, courses, sales, withdrawals, navigate }) {
+export default function NotificationBell({ uid, admin = false, courses, sales, withdrawals, tickets, navigate }) {
   const dialog = useRef(null);
   const [seen, setSeen] = useState([]);
   const [enrollments, setEnrollments] = useState([]);
@@ -22,7 +22,7 @@ export default function NotificationBell({ uid, admin = false, courses, sales, w
     ];
     return () => stops.forEach(stop => stop());
   }, [uid]);
-  const events = notificationFeed({ admin, courses, sales, withdrawals, enrollments, certificates });
+  const events = notificationFeed({ admin, courses, sales, withdrawals, enrollments, certificates, tickets });
   const unread = events.filter(e => !seen.includes(e.key)).length;
   function mark(keys) {
     const ref = doc(db, 'notification_state', uid);
@@ -36,7 +36,9 @@ export default function NotificationBell({ uid, admin = false, courses, sales, w
     mark([event.key]);
     dialog.current.close();
     if (event.target === 'learning') window.dispatchEvent(new Event('bharatam:enrollments'));
-    else navigate(event.target);
+    else if (event.target === 'support' && !admin) {
+      window.dispatchEvent(new CustomEvent('bharatam:support', { detail: event.ticketId }));
+    } else navigate(event.target, event.ticketId);
   }
   return <>
     <button type="button" aria-label={'Notifications, ' + unread + ' unread'} title="Notifications"

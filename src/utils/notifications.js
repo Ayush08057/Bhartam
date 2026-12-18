@@ -4,9 +4,17 @@ function eventTime(value) {
     : new Date(value).getTime() || 0;
 }
 
-export function notificationFeed({ admin, courses = [], sales = [], withdrawals = [], enrollments = [], certificates = [] }) {
+export function notificationFeed({ admin, courses = [], sales = [], withdrawals = [], enrollments = [], certificates = [], tickets }) {
   const events = [];
   const titles = new Map(courses.map(c => [c.id, c.title || c.courseName]));
+  for (const ticket of tickets || []) {
+    const { id, status, updatedAt } = ticket;
+    if (!updatedAt) continue;
+    const title = status === 'solved' ? 'Ticket solved' : status === 'answered' ? 'Support reply'
+      : ticket.answer ? 'Ticket reopened' : admin ? 'New support ticket' : 'Ticket submitted';
+    events.push({ key: JSON.stringify(['support', id, status, updatedAt]), title,
+      detail: 'Ticket #' + id.slice(0, 10), time: updatedAt, target: 'support', ticketId: id });
+  }
   function add(kind, id, status, date, title, detail, target, certificateId) {
     const time = eventTime(date);
     if (!id || !time) return;

@@ -136,3 +136,11 @@ The dashboard bell shows the 30 most recent dated updates. Admins can open cours
 Course, sale and withdrawal entries reflect the latest source record, so an approval replaces the pending entry. Existing records with dates can appear on first use. Opening an item or choosing Mark all read stores up to 100 recent read markers in notification_state/{uid}. Users can access only their own inbox. Certificate issuance creates a private receipt in its certificates subcollection. Earlier certificates are still available through the course.
 
 Deploy the matching rules and certificate API with the client. No email, SMS, browser push or changes to promotional banners are involved.
+
+## Step 14 — Support tickets
+
+Signed-in learners submit questions through Talk to a Human and revisit them through Track My Queries. Ticket access follows the authenticated user ID. Contact details are for follow-up only. The bell opens the matching ticket. A learner can mark an answered ticket solved. The support list, filters and pending count use the same status, including for older tickets without an explicit status.
+
+In Support & FAQs, admins can search by reference, name, contact or question and reply, update a reply, solve or reopen a ticket. Reopening puts the question back in Pending and labels the previous answer. Editing a reply replaces the answer. A transaction checks the last displayed state before saving to prevent an old browser tab from resolving a newer reply.
+
+Deploy the updated client with the corresponding Firestore rules. New tickets use Firestore server timestamps. Existing ISO date strings remain readable. The inbox tracks the latest status per ticket and stores no message text in read markers.

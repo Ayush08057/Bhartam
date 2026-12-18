@@ -1,8 +1,9 @@
+import { changeTicket } from '../utils/supportTickets';
 import { useState, useEffect, useRef } from 'react';
 import { MessageSquare, X, Send, User, Phone, CheckCircle, HelpCircle, ArrowRight, CornerDownRight, Bot } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { db } from '../firebase';
-import { collection, addDoc, onSnapshot, getDocs, doc, query, where, or, increment, updateDoc } from 'firebase/firestore';
+import { collection, addDoc, onSnapshot, serverTimestamp, doc, query, where, or, increment, updateDoc } from 'firebase/firestore';
 import LearnerAccount from './LearnerAccount';
 import CourseCheckout from './CourseCheckout';
 
@@ -50,7 +51,37 @@ const QUIZ_QUESTIONS = [
   }
 ];
 
-export default function StudentChatbot({ user }) {
+function ticketMessage(ticketId, text = 'Your support tickets') {
+  return {
+    id: 'support-' + Date.now(), sender: 'bot', text, support: true, ticketId,
+    options: [...(ticketId ? ['🎫 Track My Queries'] : []), 'Talk to a Human', 'Back to Main Menu']
+  };
+}
+
+function TicketList({ tickets, selected, onSolve, busy }) {
+  if (tickets === null) return <p>Loading tickets…</p>;
+  if (!tickets) return <p>Tickets unavailable. Please try again.</p>;
+  const list = selected ? tickets.filter(t => t.id === selected) : tickets;
+  if (!list.length) return <p>{selected ? 'This ticket is no longer available.' : 'You have no support tickets yet.'}</p>;
+  return <div aria-live="polite" className="space-y-3 mt-2">
+    {list.map(ticket => (
+      <div key={ticket.id} className="border-t pt-2 break-words">
+        <p className="text-xs text-gray-500">Ticket #{ticket.id.slice(0, 10)} · {ticket.status}</p>
+        <p className="whitespace-pre-wrap">{ticket.question}</p>
+        {ticket.answer && <>
+          <p className="font-bold mt-2">{ticket.status === 'pending' ? 'Previous reply' : 'Support reply'}</p>
+          <p className="whitespace-pre-wrap">{ticket.answer}</p>
+        </>}
+        {ticket.status === 'answered' && (
+          <button type="button" disabled={busy} onClick={() => onSolve(ticket)}
+            className="mt-2 text-sm font-bold text-orange-700">Mark solved</button>
+        )}
+      </div>
+    ))}
+  </div>;
+}
+
+export default function StudentChatbot({ user, tickets }) {
   const [isOpen, setIsOpen] = useState(false);
   const [faqs, setFaqs] = useState(DEFAULT_FAQS);
   const [courses, setCourses] = useState([]);
@@ -60,9 +91,7 @@ export default function StudentChatbot({ user }) {
   const [trainers, setTrainers] = useState([]);
   const [ads, setAds] = useState([]);
 
-  // Support Tickets Solver States
-  const [isTrackingQuery, setIsTrackingQuery] = useState(false);
-  const [pendingResolutions, setPendingResolutions] = useState([]);
+  const [solving, setSolving] = useState(false);
 
   // Interactive Quiz States
   const [quizState, setQuizState] = useState({ active: false, currentIdx: 0, score: 0 });
@@ -79,7 +108,6 @@ export default function StudentChatbot({ user }) {
   const [supportForm, setSupportForm] = useState({ name: '', contact: '', question: '' });
   const [showSupportForm, setShowSupportForm] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [myQueries, setMyQueries] = useState([]);
   
   const chatEndRef = useRef(null);
 
@@ -88,7 +116,6 @@ export default function StudentChatbot({ user }) {
     const openEnrollments = () => {
       setIsOpen(true);
       setShowSupportForm(false);
-      setIsTrackingQuery(false);
       setQuizState({ active: false, currentIdx: 0, score: 0 });
       setMessages(prev => [...prev, {
         id: Date.now(), sender: 'bot', owner: user.uid, billing: false, text: 'My Enrolled Courses',
@@ -171,39 +198,16 @@ export default function StudentChatbot({ user }) {
     }
   }, [faqs]);
 
-  // Listen to support queries submitted by this user in this session
   useEffect(() => {
-    if (myQueries.length === 0) return;
-    
-    // Listen to updates on submitted queries to alert student on answer
-    const unsubscribers = myQueries.map(qId => {
-      return onSnapshot(doc(db, "bharatam_support_queries", qId), (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data();
-          if (data.answer && data.status === 'answered') {
-            // Add bot reply to chat
-            setMessages(prev => {
-              // Check if we already displayed this answer
-              const answerKey = `ans-${qId}`;
-              if (prev.some(m => m.id === answerKey)) return prev;
-              
-              return [
-                ...prev,
-                {
-                  id: answerKey,
-                  sender: 'bot',
-                  text: `🔔 Answer received from Support:\n\n"${data.answer}"`,
-                  isSystemAlert: true
-                }
-              ];
-            });
-          }
-        }
-      });
-    });
-
-    return () => unsubscribers.forEach(unsub => unsub());
-  }, [myQueries]);
+    const openTicket = event => {
+      setIsOpen(true);
+      setShowSupportForm(false);
+      setQuizState({ active: false, currentIdx: 0, score: 0 });
+      setMessages(prev => [...prev, ticketMessage(event.detail)]);
+    };
+    window.addEventListener('bharatam:support', openTicket);
+    return () => window.removeEventListener('bharatam:support', openTicket);
+  }, []);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -221,69 +225,15 @@ export default function StudentChatbot({ user }) {
     }, delay);
   };
 
-  // Helper to fetch support tickets and display them in chat
-  const fetchAndDisplayQueries = async (searchField, searchValue) => {
+  const solveTicket = async ticket => {
+    if (solving) return;
+    setSolving(true);
     try {
-      setIsTyping(true);
-      const q = query(
-        collection(db, "bharatam_support_queries"),
-        where(searchField, "==", searchValue)
-      );
-      const querySnapshot = await getDocs(q);
-      setIsTyping(false);
-      
-      if (querySnapshot.empty) {
-        setMessages(prev => [
-          ...prev,
-          {
-            id: Date.now() + 1,
-            sender: 'bot',
-            text: `No support tickets found matching "${searchValue}". You can submit a query by clicking "Talk to a Human".`,
-            options: ["Back to Main Menu"]
-          }
-        ]);
-        return;
-      }
-
-      const list = querySnapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      // Sort by newest first
-      list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-
-      const resolutions = [];
-      const lines = list.map((ticket, idx) => {
-        let statusEmoji = ticket.status === 'solved' ? '🎉' : ticket.status === 'answered' ? '✅' : '⏳';
-        let detail = `${idx + 1}. ${statusEmoji} **Ticket Ref**: ${ticket.id.slice(0, 8)}\n❓ Details: ${ticket.question}\nStatus: **${ticket.status.toUpperCase()}**`;
-        if (ticket.answer) {
-          detail += `\n💬 Answer: "${ticket.answer}"`;
-        }
-        
-        if (ticket.status === 'answered') {
-          const shortLabel = `👍 Mark Solved #${idx + 1}`;
-          resolutions.push({ label: shortLabel, id: ticket.id });
-        }
-        return detail;
-      }).join('\n\n');
-
-      // Update pending resolutions map
-      setPendingResolutions(prev => {
-        // Filter out old ones that might conflict, or merge them
-        const filtered = prev.filter(p => !resolutions.some(r => r.label === p.label));
-        return [...filtered, ...resolutions];
-      });
-
-      setMessages(prev => [
-        ...prev,
-        {
-          id: Date.now() + 1,
-          sender: 'bot',
-          text: `🎫 **Your Support Tickets**:\n\n${lines}`,
-          options: [...resolutions.map(r => r.label), "Back to Main Menu"]
-        }
-      ]);
-    } catch (err) {
-      console.error("Failed to query support tickets:", err);
-      setIsTyping(false);
-      replyWithTyping("I experienced an error looking up your support tickets. Please try again later.", ["Back to Main Menu"]);
+      await changeTicket(db, ticket, 'solve');
+    } catch (error) {
+      alert('Could not resolve this ticket. ' + error.message);
+    } finally {
+      setSolving(false);
     }
   };
 
@@ -377,40 +327,8 @@ export default function StudentChatbot({ user }) {
     }
 
     if (option === "🎫 Track My Queries") {
-      if (user && user.uid) {
-        // Logged-in user: query by studentId
-        fetchAndDisplayQueries("studentId", user.uid);
-      } else {
-        setIsTrackingQuery(true);
-        replyWithTyping(
-          "I can help you search and track all your support queries. Please type your 10-digit registered mobile number below:",
-          ["Back to Main Menu"]
-        );
-      }
-      return;
-    }
-
-    if (option.startsWith("👍 Mark Solved #")) {
-      const match = pendingResolutions.find(r => r.label === option);
-      if (match) {
-        const ticketDocId = match.id;
-        setIsTyping(true);
-        updateDoc(doc(db, "bharatam_support_queries", ticketDocId), { status: "solved" })
-          .then(() => {
-            setIsTyping(false);
-            replyWithTyping(
-              `🎉 Success! Support ticket ref **${ticketDocId.slice(0, 8)}** has been marked as solved and resolved. Thank you!`,
-              ["Back to Main Menu"]
-            );
-          })
-          .catch((err) => {
-            console.error("Failed to solve ticket:", err);
-            setIsTyping(false);
-            replyWithTyping("I encountered an error marking the ticket as resolved. Please try again.", ["Back to Main Menu"]);
-          });
-      } else {
-        replyWithTyping("I couldn't locate that specific ticket reference in your active chat session.", ["Back to Main Menu"]);
-      }
+      setShowSupportForm(false);
+      setMessages(prev => [...prev, ticketMessage()]);
       return;
     }
 
@@ -591,21 +509,6 @@ export default function StudentChatbot({ user }) {
       return;
     }
 
-    // Check if chatbot is waiting for user to enter phone number to track tickets
-    if (isTrackingQuery) {
-      const cleanedNum = queryText.replace(/\D/g, "");
-      if (cleanedNum.length === 10) {
-        setIsTrackingQuery(false);
-        fetchAndDisplayQueries("studentContact", cleanedNum);
-      } else {
-        replyWithTyping(
-          "That doesn't look like a valid 10-digit phone number. Please enter a valid number (e.g. 9876543210):",
-          ["Back to Main Menu"]
-        );
-      }
-      return;
-    }
-
     // Local keyword matching
     const words = queryText.toLowerCase();
     let matchedFaq = null;
@@ -664,6 +567,7 @@ export default function StudentChatbot({ user }) {
 
   const handleSupportSubmit = async (e) => {
     e.preventDefault();
+    if (!user?.uid || isSubmitting) return;
     if (!supportForm.name.trim() || !supportForm.contact.trim() || !supportForm.question.trim()) {
       alert("Please fill in all support details.");
       return;
@@ -672,23 +576,17 @@ export default function StudentChatbot({ user }) {
     setIsSubmitting(true);
     try {
       const docRef = await addDoc(collection(db, "bharatam_support_queries"), {
-        studentId: user?.uid || null,
-        studentName: supportForm.name,
-        studentContact: supportForm.contact,
-        question: supportForm.question,
+        studentId: user.uid,
+        studentName: supportForm.name.trim(),
+        studentContact: supportForm.contact.trim(),
+        question: supportForm.question.trim(),
         answer: "",
         status: "pending",
-        createdAt: new Date().toISOString()
+        createdAt: serverTimestamp()
       });
 
-      setMyQueries(prev => [...prev, docRef.id]);
       setShowSupportForm(false);
-      
-      replyWithTyping(
-        `✅ Question submitted! The support team has been notified. We will reply shortly. Your Query Ref ID: ${docRef.id}`,
-        ["Ask Another Question"]
-      );
-      
+      setMessages(prev => [...prev, ticketMessage(docRef.id, 'Question submitted')]);
       setSupportForm({ name: '', contact: '', question: '' });
     } catch (err) {
       console.error("Failed to submit support query:", err);
@@ -757,6 +655,9 @@ export default function StudentChatbot({ user }) {
                       : 'bg-white text-gray-800 border border-gray-100 shadow-sm rounded-tl-none'
                   }`}>
                     <p className="whitespace-pre-line">{m.text}</p>
+                    {m.support && index === messages.length - 1 && (
+                      <TicketList tickets={tickets} selected={m.ticketId} onSolve={solveTicket} busy={solving} />
+                    )}
                     {m.owner && m.owner === user?.uid && index === messages.length - 1 && (
                       <LearnerAccount key={m.id} uid={user.uid} courses={courses} billing={m.billing} />
                     )}
