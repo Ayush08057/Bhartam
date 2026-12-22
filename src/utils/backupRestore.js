@@ -1,30 +1,10 @@
 import { db } from '../firebase';
 import { collection, getDocs, doc, getDoc, setDoc, Timestamp } from 'firebase/firestore';
 
-const COLLECTIONS_TO_BACKUP = [
-  'advertisements',
-  'bharatam_assessment_attempts',
-  'bharatam_assessments',
-  'bharatam_categories',
-  'bharatam_courses',
-  'bharatam_faqs',
-  'bharatam_support_queries',
-  'bharatam_trainers',
-  'bharatam_users',
-  'bharatam_wallet_transactions',
-  'bharatam_wallets',
-  'bharatam_withdrawal_requests',
-  'chats',
-  'learners',
-  'platform_config',
-  'purchases',
-  'student_progress',
-  'subscribe',
-  'trainers'
-];
+import { adminBackup, dbNodes, courseMedia, hasMediaKind } from './firestoreSchema.js';
 
 const SUBCOLLECTIONS_TO_BACKUP = {
-  'bharatam_courses': ['videos', 'pdfs']
+  [dbNodes.courses]: Object.values(courseMedia)
 };
 
 // Helper to convert Firestore Timestamps to ISO strings for JSON serialization
@@ -67,7 +47,7 @@ export const createBackup = async () => {
       collections: {}
     };
 
-    for (const collectionName of COLLECTIONS_TO_BACKUP) {
+    for (const collectionName of adminBackup) {
       backupData.collections[collectionName] = {};
       const querySnapshot = await getDocs(collection(db, collectionName));
       
@@ -81,6 +61,7 @@ export const createBackup = async () => {
         // Handle subcollections if any
         if (SUBCOLLECTIONS_TO_BACKUP[collectionName]) {
           for (const subcol of SUBCOLLECTIONS_TO_BACKUP[collectionName]) {
+             if (!hasMediaKind(docSnapshot.data(), subcol)) continue;
              const subSnapshot = await getDocs(collection(db, collectionName, docId, subcol));
              if (!subSnapshot.empty) {
                 backupData.collections[collectionName][docId].subcollections[subcol] = {};

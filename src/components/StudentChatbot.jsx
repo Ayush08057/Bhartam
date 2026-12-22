@@ -1,3 +1,4 @@
+import { dbNodes } from '../utils/firestoreSchema.js';
 import { changeTicket } from '../utils/supportTickets';
 import { useState, useEffect, useRef } from 'react';
 import { MessageSquare, X, Send, User, Phone, CheckCircle, HelpCircle, ArrowRight, CornerDownRight, Bot } from 'lucide-react';
@@ -129,7 +130,7 @@ export default function StudentChatbot({ user, tickets }) {
   // Subscribe to real FAQs from Firestore with real-time updates
   useEffect(() => {
     if (!isOpen) return;
-    const unsubscribe = onSnapshot(collection(db, "bharatam_faqs"), (snapshot) => {
+    const unsubscribe = onSnapshot(collection(db, dbNodes.faqs), (snapshot) => {
       if (!snapshot.empty) {
         const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
         setFaqs(list);
@@ -153,7 +154,7 @@ export default function StudentChatbot({ user, tickets }) {
         console.warn('Could not load ' + name, error);
         setItems([]);
       });
-    const stopCourses = watch('bharatam_courses', records => {
+    const stopCourses = watch(dbNodes.courses, records => {
       const catalog = records.map(course => ({
         ...course,
         title: course.courseName || course.title,
@@ -166,7 +167,7 @@ export default function StudentChatbot({ user, tickets }) {
       }
       setTrainers([...instructors.values()]);
     }, or(where('approvalStatus', '==', 'approved'), where('status', '==', 'Approved')));
-    const stopAds = watch('advertisements', setAds);
+    const stopAds = watch(dbNodes.advertisements, setAds);
     return () => {
       stopCourses();
       stopAds();
@@ -439,7 +440,7 @@ export default function StudentChatbot({ user, tickets }) {
       replyWithTyping(faq.answer, ["Ask Another Question", "Talk to a Human"]);
       if (faq.id) {
         try {
-          updateDoc(doc(db, "bharatam_faqs", faq.id), {
+          updateDoc(doc(db, dbNodes.faqs, faq.id), {
             clicks: increment(1)
           }).catch(err => console.warn("Failed to increment FAQ click:", err));
         } catch (err) {
@@ -532,7 +533,7 @@ export default function StudentChatbot({ user, tickets }) {
       replyWithTyping(matchedFaq.answer, ["Ask Another Question", "Talk to a Human"]);
       if (matchedFaq.id) {
         try {
-          updateDoc(doc(db, "bharatam_faqs", matchedFaq.id), {
+          updateDoc(doc(db, dbNodes.faqs, matchedFaq.id), {
             clicks: increment(1)
           }).catch(err => console.warn("Failed to increment FAQ click:", err));
         } catch (err) {
@@ -575,7 +576,7 @@ export default function StudentChatbot({ user, tickets }) {
 
     setIsSubmitting(true);
     try {
-      const docRef = await addDoc(collection(db, "bharatam_support_queries"), {
+      const docRef = await addDoc(collection(db, dbNodes.tickets), {
         studentId: user.uid,
         studentName: supportForm.name.trim(),
         studentContact: supportForm.contact.trim(),

@@ -20,6 +20,9 @@ test('Vite serves the app entry on a separate local port', async t => {
   });
   t.after(() => server.close());
   await server.listen();
+  for (const key of ['VITE_BUNNY_ACCESS_KEY', 'VITE_BUNNY_STREAM_API_KEY', 'VITE_MOBICOMM_AUTH_KEY']) {
+    assert.ok(!Object.hasOwn(server.config.env, key), key + ' must stay on the server');
+  }
   const url = server.resolvedUrls.local[0];
   const response = await fetch(url);
   assert.equal(response.status, 200);
@@ -57,4 +60,10 @@ test('upload server answers the local health check', { timeout: 20000 }, async t
   const response = await fetch('http://127.0.0.1:' + port + '/');
   assert.equal(response.status, 200);
   assert.equal(await response.text(), 'Bunny upload proxy running');
+  // An empty payload exercises routing without a valid phone or a real SMS.
+  const otp = await fetch(new URL('/api/trainer-otp/request', response.url), {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5174' }, body: '{}'
+  });
+  assert.ok([400, 403, 503].includes(otp.status));
+  assert.match((await otp.json()).code, /^trainer\/(phone|otp-origin|otp-config)$/);
 });

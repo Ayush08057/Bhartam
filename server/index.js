@@ -1,11 +1,11 @@
-import dotenv from 'dotenv';
-// Load server-local .env first, then fall back to parent project's .env if present
-dotenv.config();
-dotenv.config({ path: '../.env' });
+import './environment.js';
+import { storageConfig, checkStorage } from './bunnyStorage.js';
 import express from 'express';
 import { configurePayments } from './payments.js';
 import { configureCertificates } from './certificates.js';
 import { configureWithdrawals } from './withdrawals.js';
+import { configureTrainerOtp } from './trainerOtp.js';
+import { configureStudentChat } from './studentChat.js';
 import cors from 'cors';
 import multer from 'multer';
 import fetch from 'node-fetch';
@@ -19,12 +19,15 @@ const upload = multer({
     fileSize: 2 * 1024 * 1024 * 1024
   }
 });
+configureTrainerOtp(app, process.env);
+configureStudentChat(app, process.env);
 app.use(cors());
 configurePayments(app, process.env);
 configureCertificates(app, process.env);
 configureWithdrawals(app, process.env);
 
 const PORT = process.env.PORT || 4000;
+const storage = storageConfig(process.env);
 
 const cleanupUploadedFile = (file) => {
   if (!file?.path) return;
@@ -36,37 +39,8 @@ const cleanupUploadedFile = (file) => {
 app.get('/', (req, res) => res.send('Bunny upload proxy running'));
 
 app.get('/api/check-storage-key', async (req, res) => {
-  try {
-    const storageZone = process.env.BUNNY_STORAGE_ZONE || process.env.VITE_BUNNY_STORAGE_ZONE;
-    const storageEndpoint = ((process.env.BUNNY_STORAGE_ENDPOINT || process.env.VITE_BUNNY_STORAGE_ENDPOINT) || '').replace(/\/+$/, '');
-    const storageUrl = ((process.env.BUNNY_STORAGE_URL || process.env.VITE_BUNNY_STORAGE_URL) || '').replace(/\/+$/, '');
-    const accessKey = process.env.BUNNY_ACCESS_KEY || process.env.VITE_BUNNY_ACCESS_KEY;
-
-    if (!accessKey) return res.status(500).json({ error: 'Storage AccessKey not configured on server' });
-
-    let baseUrl = null;
-    if (storageEndpoint && storageZone) {
-      baseUrl = `${storageEndpoint}/${storageZone}`;
-    } else if (storageUrl) {
-      baseUrl = storageUrl;
-    } else {
-      return res.status(500).json({ error: 'Bunny storage configuration missing on server' });
-    }
-
-    const checkRes = await fetch(`${baseUrl}/`, {
-      method: 'GET',
-      headers: { AccessKey: accessKey }
-    });
-    const text = await checkRes.text();
-    return res.status(checkRes.status).json({
-      ok: checkRes.ok,
-      status: checkRes.status,
-      storageZone,
-      message: text.slice(0, 300)
-    });
-  } catch (err) {
-    return res.status(500).json({ error: 'Storage key check failed', message: err.message });
-  }
+  const result = await checkStorage(storage);
+  res.set('Cache-Control', 'no-store').status(result.status).json(result);
 });
 
 // Health endpoint to validate Bunny Stream API key and library access
@@ -160,14 +134,8 @@ app.post('/api/storage-upload', upload.single('file'), async (req, res) => {
   const file = req.file;
   try {
     const folder = (req.body.folder || '').replace(/^\/+|\/+$/g, '');
-    // Support projects that store Bunny credentials with VITE_ prefix in .env
-    const storageZone = process.env.BUNNY_STORAGE_ZONE || process.env.VITE_BUNNY_STORAGE_ZONE;
-    const storageEndpoint = ((process.env.BUNNY_STORAGE_ENDPOINT || process.env.VITE_BUNNY_STORAGE_ENDPOINT) || '').replace(/\/+$/, '');
-    const storageUrl = ((process.env.BUNNY_STORAGE_URL || process.env.VITE_BUNNY_STORAGE_URL) || '').replace(/\/+$/, '');
-    const accessKey = process.env.BUNNY_ACCESS_KEY || process.env.VITE_BUNNY_ACCESS_KEY;
-
     if (!file) return res.status(400).json({ error: 'No file uploaded' });
-    if (!accessKey) return res.status(500).json({ error: 'Storage AccessKey not configured on server' });
+    if (storage.error) return res.status(503).json({ error: storage.error });
 
     // Create unique filename similar to client logic
     const timestamp = Date.now();
@@ -175,26 +143,12 @@ app.post('/api/storage-upload', upload.single('file'), async (req, res) => {
     const fileName = `${timestamp}_${safeName}`;
     const filePath = folder ? `${folder}/${fileName}` : fileName;
 
-    // Determine upload URL
-    let uploadUrl = null;
-    if (storageEndpoint && storageZone) {
-      uploadUrl = `${storageEndpoint}/${storageZone}/${filePath}`;
-    } else if (storageUrl) {
-      uploadUrl = `${storageUrl}/${filePath}`;
-    } else {
-      return res.status(500).json({ error: 'Bunny storage configuration missing on server' });
-    }
-
-    // Log resolved storage configuration (mask AccessKey)
-    const maskedKey = accessKey ? ('***' + accessKey.slice(-4)) : null;
-    console.log('[Storage upload] uploadUrl=', uploadUrl);
-    console.log('[Storage upload] storageEndpoint=', storageEndpoint, 'storageZone=', storageZone, 'storageUrl=', storageUrl, 'AccessKey=', maskedKey);
-
     // Perform PUT to Bunny Storage
-    const uploadRes = await fetch(uploadUrl, {
+    const uploadRes = await fetch(storage.base + '/' + filePath, {
       method: 'PUT',
+      redirect: 'error',
       headers: {
-        AccessKey: accessKey,
+        AccessKey: storage.accessKey,
         'Content-Type': file.mimetype || 'application/octet-stream'
       },
       duplex: 'half',
@@ -207,14 +161,7 @@ app.post('/api/storage-upload', upload.single('file'), async (req, res) => {
       return res.status(uploadRes.status).send(text);
     }
 
-    // Build CDN URL if available
-    let cdnBase = process.env.BUNNY_CDN_URL || process.env.VITE_BUNNY_CDN_URL || null;
-    if (!cdnBase) {
-      if (storageUrl) cdnBase = storageUrl;
-      else if (storageEndpoint && storageZone) cdnBase = `${storageEndpoint}/${storageZone}`;
-    }
-
-    const cdnUrl = cdnBase ? `${cdnBase.replace(/\/+$/, '')}/${filePath}` : null;
+    const cdnUrl = storage.cdn + '/' + filePath;
 
     return res.json({ ok: true, fileName, filePath, cdnUrl, raw: text });
   } catch (err) {
@@ -230,26 +177,12 @@ app.post('/api/storage-delete', express.json(), async (req, res) => {
     const { filePath } = req.body;
     if (!filePath) return res.status(400).json({ error: 'filePath is required' });
 
-    const storageZone = process.env.BUNNY_STORAGE_ZONE || process.env.VITE_BUNNY_STORAGE_ZONE;
-    const storageEndpoint = ((process.env.BUNNY_STORAGE_ENDPOINT || process.env.VITE_BUNNY_STORAGE_ENDPOINT) || '').replace(/\/+$/, '');
-    const storageUrl = ((process.env.BUNNY_STORAGE_URL || process.env.VITE_BUNNY_STORAGE_URL) || '').replace(/\/+$/, '');
-    const accessKey = process.env.BUNNY_ACCESS_KEY || process.env.VITE_BUNNY_ACCESS_KEY;
-
-    if (!accessKey) return res.status(500).json({ error: 'Storage AccessKey not configured on server' });
-
-    let deleteUrl = null;
-    if (storageEndpoint && storageZone) {
-      deleteUrl = `${storageEndpoint}/${storageZone}/${filePath.replace(/^\/+/, '')}`;
-    } else if (storageUrl) {
-      deleteUrl = `${storageUrl}/${filePath.replace(/^\/+/, '')}`;
-    } else {
-      return res.status(500).json({ error: 'Bunny storage configuration missing on server' });
-    }
-
-    console.log('[Storage delete] deleteUrl=', deleteUrl);
+    if (storage.error) return res.status(503).json({ error: storage.error });
+    const deleteUrl = storage.base + '/' + filePath.replace(/^\/+/, '');
     const deleteRes = await fetch(deleteUrl, {
       method: 'DELETE',
-      headers: { AccessKey: accessKey },
+      redirect: 'error',
+      headers: { AccessKey: storage.accessKey },
     });
 
     const text = await deleteRes.text();

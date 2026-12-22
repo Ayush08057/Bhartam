@@ -1,15 +1,19 @@
+import { dbNodes } from '../utils/firestoreSchema.js';
+import { courseCategories } from '../utils/courseCategories';
+import { courseUpload, readCourseMedia, removeCourseFile } from '../utils/courseMedia';
 import { withdrawalAction } from '../utils/withdrawals';
 import NotificationBell from './NotificationBell';
 import { saveReview } from '../utils/courseReview';
 import { prepareAssessment } from '../utils/assessment';
+import { courseThumbnail, prepareCreationImage } from '../utils/creationImages';
 import { useState, useEffect, useMemo } from 'react';
 import { LogOut, User, Phone, Building, CreditCard, Save, Wallet, Users, Library, BarChart2, BookOpen, Plus, Upload, ArrowLeft, ArrowRight, ChevronDown, Video, FileText, Trash2, CheckCircle, Users as Users2, Clock, File, Image, History, TrendingUp, CheckCircle as CheckCircle2, Camera, Mail, Search, SlidersHorizontal, Download, ExternalLink, Eye, EyeOff, ChevronRight, Check, Percent, TrendingDown, MessageSquare, Award } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { db } from '../firebase';
-import { collection, query, where, getDocs, addDoc, updateDoc, doc, deleteDoc, getDoc, arrayUnion, arrayRemove, setDoc, writeBatch, onSnapshot, serverTimestamp } from 'firebase/firestore';
+import { collection, query, where, addDoc, updateDoc, doc, deleteDoc, arrayUnion, arrayRemove, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { uploadToBunny, uploadToBunnyStream, normalizeBunnyUrl, checkCdnFile, resolveBunnyVideoUrl } from '../utils/bunny';
 import { weeklySeries } from '../utils/displayData';
-import { courseUpdates } from '../utils/collectionReads';
+import { courseUpdates, mapSnapshotRows } from '../utils/collectionReads';
 import { courseStatus, recentUploads, watchPurchases } from '../utils/adminOverview';
 import { trainerHistory, trainerOverview, trainerTransaction } from '../utils/trainerOverview';
 
@@ -59,12 +63,12 @@ export default function StaffPortal({ user, onLogout, tickets }) {
   const [activeTab, setActiveTab] = useState('insights');
   const [profileData, setProfileData] = useState({
     fullName: user?.fullName || "",
-    phone: user?.phoneNumber || "",
+    phone: String(user?.phoneNumber || "").replace(/^\+91/, ""),
     email: user?.email || "",
-    bankAccount: "",
-    ifscCode: "",
-    bankName: "",
-    upiId: "",
+    bankAccount: user?.bankAccount || "",
+    ifscCode: user?.ifscCode || "",
+    bankName: user?.bankName || "",
+    upiId: user?.upiId || "",
     photoUrl: user?.photoUrl || user?.photoURL || ""
   });
   
@@ -82,7 +86,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
 
   const [payoutAmount, setPayoutAmount] = useState('');
   const [isWithdrawModalOpen, setIsWithdrawModalOpen] = useState(false);
-  const [requestId, setRequestId] = useState(() => doc(collection(db, 'bharatam_withdrawal_requests')).id);
+  const [requestId, setRequestId] = useState(() => doc(collection(db, dbNodes.withdrawals)).id);
   const [sendingRequest, setSendingRequest] = useState(false);
   const transactions = useMemo(() => trainerHistory(sales || [], payouts || [], requests || []),
     [sales, payouts, requests]);
@@ -141,7 +145,6 @@ export default function StaffPortal({ user, onLogout, tickets }) {
   const isProfileDirty = useMemo(() => {
     return (
       profileData.fullName !== (user?.fullName || "") ||
-      profileData.phone !== (user?.phoneNumber || "") ||
       profileData.email !== (user?.email || "") ||
       profileData.bankAccount !== (user?.bankAccount || "") ||
       profileData.ifscCode !== (user?.ifscCode || "") ||
@@ -330,7 +333,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
       await withdrawalAction('request', {
         id: requestId, amount, channel: preferredPayoutChannel
       });
-      setRequestId(doc(collection(db, 'bharatam_withdrawal_requests')).id);
+      setRequestId(doc(collection(db, dbNodes.withdrawals)).id);
 
       setPayoutAmount('');
       setIsWithdrawModalOpen(false);
@@ -388,10 +391,14 @@ export default function StaffPortal({ user, onLogout, tickets }) {
     const start = (currentPage - 1) * pageSize;
     return courses.slice(start, start + pageSize);
   }, [courses, currentPage, pageSize]);
-  const [advertisements, setAdvertisements] = useState([]);
-  const [categories, setCategories] = useState([]);
-  const [subscriptions, setSubscriptions] = useState({});
-  const [isSubscriptionsLoaded, setIsSubscriptionsLoaded] = useState(false);
+  const [isCreateCourseModalOpen, setIsCreateCourseModalOpen] = useState(false);
+  const [categoryRows, setCategoryRows] = useState(null);
+  const categories = useMemo(() => Array.isArray(categoryRows)
+    ? courseCategories(categoryRows, courses) : [], [categoryRows, courses]);
+  // Sign-in and session restoration already loaded this user's server profile.
+  const [, setSubscriptions] = useState(() => Object.fromEntries(
+    (Array.isArray(user?.subscriptions) ? user.subscriptions : []).map(item => [item.id, true])
+  ));
   const [isLoadingCourses, setIsLoadingCourses] = useState(true);
 
   const overview = useMemo(() => trainerOverview(transactions, courses, globalCommission, enrollments),
@@ -404,30 +411,23 @@ export default function StaffPortal({ user, onLogout, tickets }) {
   const dashboardStats = { earnings: totalEarnings, students: trainerStudentsList.length };
 
   useEffect(() => {
-    const unsubscribeAds = onSnapshot(collection(db, "advertisements"), (snapshot) => {
-      const activeAds = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })).filter(ad => (ad.status || 'active') === 'active');
-      setAdvertisements(activeAds);
-    }, (error) => {
-      console.error("Failed to fetch advertisements:", error);
-      setAdvertisements([]);
-    });
-
-    // Fetch categories from bharatam_categories collection
-    const unsubscribeCategories = onSnapshot(collection(db, "bharatam_categories"), (snapshot) => {
-      const fetchedCategories = snapshot.docs.map(doc => {
-        const data = doc.data();
-        return data.name || doc.id;
-      }).sort();
-      setCategories(fetchedCategories);
+    if (!isCreateCourseModalOpen) {
+      setCategoryRows(null);
+      return;
+    }
+    return onSnapshot(collection(db, dbNodes.categories), (snapshot) => {
+      setCategoryRows(snapshot.docs.map(row => {
+        const data = row.data();
+        return { name: data.name || row.id, isActive: data.isActive };
+      }));
     }, (error) => {
       console.error("Failed to fetch categories:", error);
-      setCategories([]);
+      setCategoryRows('error');
     });
+  }, [isCreateCourseModalOpen]);
 
-    const unsubscribeSettings = onSnapshot(doc(db, 'bharatam_settings', 'global'), (snapshot) => {
+  useEffect(() => {
+    return onSnapshot(doc(db, dbNodes.settings, 'global'), (snapshot) => {
       setSettingsReady(true);
       if (snapshot.exists()) {
         const data = snapshot.data();
@@ -446,11 +446,6 @@ export default function StaffPortal({ user, onLogout, tickets }) {
       setHistoryError(true);
     });
 
-    return () => {
-      unsubscribeAds();
-      unsubscribeCategories();
-      unsubscribeSettings();
-    };
   }, []);
 
   useEffect(() => {
@@ -484,113 +479,15 @@ export default function StaffPortal({ user, onLogout, tickets }) {
         status: courseStatus(courseData)
       };
 
-      // Fetch videos subcollection
-      let subVideos = [];
-      try {
-        const videosSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "videos"));
-        subVideos = videosSnap.docs.map(d => {
-          const data = d.data();
-          return {
-            id: d.id,
-            title: data.fileName || data.title || '',
-            url: data.bunnyVideoId || data.url || '',
-            contentType: data.contentType || 'video',
-            accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
-            status: data.approvalStatus === 'approved' ? 'Approved' : (data.status === 'active' ? 'Approved' : (data.status || 'Pending')),
-            addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
-            ...data
-          };
-        });
-      } catch (e) {
-        console.warn("Failed to fetch subcollection videos:", e);
-      }
-
-      // Fetch pdfs subcollection
-      let subPdfs = [];
-      try {
-        const pdfsSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "pdfs"));
-        const processPdfDoc = d => {
-          const data = d.data();
-          return {
-            id: d.id,
-            title: data.fileName || data.title || '',
-            url: data.storageUrl || data.bunnyVideoId || data.url || '',
-            contentType: data.contentType || 'pdf',
-            accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
-            status: data.approvalStatus === 'approved' ? 'Approved' : (data.status === 'active' ? 'Approved' : (data.status || 'Pending')),
-            addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
-            ...data
-          };
-        };
-        subPdfs = pdfsSnap.docs.map(processPdfDoc);
-      } catch (e) {
-        console.warn("Failed to fetch subcollection pdfs:", e);
-      }
-
-      // Fetch achievements subcollection
-      let subAchievements = [];
-      try {
-        const achievementsSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "achievements"));
-        const processAchievementDoc = d => {
-          const data = d.data();
-          return {
-            id: d.id,
-            title: data.fileName || data.title || '',
-            url: data.storageUrl || data.url || '',
-            contentType: data.contentType || 'achievement',
-            accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
-            status: data.approvalStatus === 'approved' ? 'Approved' : (data.status === 'active' ? 'Approved' : (data.status || 'Pending')),
-            addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
-            ...data
-          };
-        };
-        subAchievements = achievementsSnap.docs.map(processAchievementDoc);
-      } catch (e) {
-        console.warn("Failed to fetch subcollection achievements:", e);
-      }
-
-      return {
-        ...mappedCourseData,
-        videos: subVideos.length > 0 ? subVideos : (mappedCourseData.videos || []),
-        pdfs: subPdfs.length > 0 ? subPdfs : (mappedCourseData.pdfs || []),
-        achievements: subAchievements.length > 0 ? subAchievements : (mappedCourseData.achievements || [])
-      };
+      const media = await readCourseMedia(courseDoc.ref, courseData);
+      return { ...mappedCourseData, ...media };
     }, apply => {
       setCourses(apply);
       setIsLoadingCourses(false);
     }, courseError);
-    const stopCourses = onSnapshot(query(collection(db, 'bharatam_courses'), where('trainerId', '==', user.uid)),
+    const stopCourses = onSnapshot(query(collection(db, dbNodes.courses), where('trainerId', '==', user.uid)),
       updates.next, error => { updates.close(); courseError(error); });
 
-    // Load current user's subscriptions + saved profile fields
-    const loadSubscriptions = async () => {
-      try {
-        const userRef = doc(db, 'bharatam_users', user.uid);
-        const snap = await getDoc(userRef);
-        const data = snap.exists() ? snap.data() : null;
-        // Hydrate subscriptions
-        const subs = {};
-        if (data && Array.isArray(data.subscriptions)) {
-          data.subscriptions.forEach(s => { subs[s.id] = true; });
-        }
-        setSubscriptions(subs);
-        // Hydrate saved payout fields so they show in the form
-        if (data) {
-          setProfileData(prev => ({
-            ...prev,
-            bankAccount: data.bankAccount || prev.bankAccount || '',
-            ifscCode:    data.ifscCode    || prev.ifscCode    || '',
-            bankName:    data.bankName    || prev.bankName    || '',
-            upiId:       data.upiId       || prev.upiId       || '',
-          }));
-        }
-      } catch (err) {
-        console.error('Failed to load subscriptions', err);
-      } finally {
-        setIsSubscriptionsLoaded(true);
-      }
-    };
-    loadSubscriptions();
     return () => {
       updates.close();
       stopCourses();
@@ -612,29 +509,41 @@ export default function StaffPortal({ user, onLogout, tickets }) {
   // Load real transactions from Firestore
   useEffect(() => {
     if (!user?.uid) return;
-    const listen = (name, receive) => onSnapshot(
-      query(collection(db, name), where('trainerId', '==', user.uid)),
-      snapshot => receive(snapshot.docs.map(d => trainerTransaction(d.data(), name, d.id))),
-      error => {
-        console.error('Failed to read trainer history', name, error);
-        setHistoryError(true);
-        receive(null);
-      }
-    );
+    const listen = (name, receive) => {
+      const transactions = mapSnapshotRows(d => trainerTransaction(d.data(), name, d.id));
+      return onSnapshot(
+        query(collection(db, name), where('trainerId', '==', user.uid)),
+        snapshot => receive(transactions(snapshot)),
+        error => {
+          console.error('Failed to read trainer history', name, error);
+          setHistoryError(true);
+          receive(null);
+        }
+      );
+    };
     const stopSales = watchPurchases((name, receive) => listen(name, rows => {
       if (rows === null) setSales(null);
       else receive(rows);
     }), setSales);
-    const stopPayouts = listen('payouts', setPayouts);
-    const unsubWithdraw = listen('bharatam_withdrawal_requests', setRequests);
+    const stopPayouts = listen(dbNodes.payouts, setPayouts);
+    const unsubWithdraw = listen(dbNodes.withdrawals, setRequests);
 
-    // Real-time listener: reviews for this trainer's courses
+    return () => {
+      stopSales();
+      stopPayouts();
+      unsubWithdraw();
+    };
+  }, [user?.uid]);
+
+  useEffect(() => {
+    if (activeTab !== 'reviews' || !user?.uid) return;
     const reviewsQ = query(
-      collection(db, 'bharatam_reviews'),
+      collection(db, dbNodes.reviews),
       where('trainerId', '==', user.uid)
     );
-    const unsubReviews = onSnapshot(reviewsQ, (snap) => {
-      const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const reviews = mapSnapshotRows(d => ({ id: d.id, ...d.data() }));
+    return onSnapshot(reviewsQ, (snap) => {
+      const data = reviews(snap);
       data.sort((a, b) => {
         const aT = a.createdAt?.seconds ? a.createdAt.seconds : new Date(a.createdAt || 0).getTime() / 1000;
         const bT = b.createdAt?.seconds ? b.createdAt.seconds : new Date(b.createdAt || 0).getTime() / 1000;
@@ -645,13 +554,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
       console.error('Error fetching trainer reviews:', err);
     });
 
-    return () => {
-      stopSales();
-      stopPayouts();
-      unsubWithdraw();
-      unsubReviews();
-    };
-  }, [user?.uid]);
+  }, [activeTab, user?.uid]);
 
   // Older enrollments can be linked by course alone. Keep them out of the wallet.
   const courseIds = JSON.stringify(courses.map(c => c.id).sort());
@@ -664,9 +567,9 @@ export default function StaffPortal({ user, onLogout, tickets }) {
       setEnrollments([...batches.values()].flat());
     };
     for (let i = 0; i < ids.length; i += 10) {
-      const lookup = query(collection(db, 'enrollments'), where('courseId', 'in', ids.slice(i, i + 10)));
+      const lookup = query(collection(db, dbNodes.enrollments), where('courseId', 'in', ids.slice(i, i + 10)));
       stops.push(onSnapshot(lookup, snap => {
-        update(i, snap.docs.map(d => trainerTransaction(d.data(), 'enrollments', d.id)));
+        update(i, snap.docs.map(d => trainerTransaction(d.data(), dbNodes.enrollments, d.id)));
       }, error => {
         console.warn('Could not load course enrollments', error);
         update(i, []);
@@ -685,8 +588,8 @@ export default function StaffPortal({ user, onLogout, tickets }) {
       return;
     }
     try {
-      const trainerRef = doc(db, 'bharatam_users', trainerId);
-      const userRef = doc(db, 'bharatam_users', user.uid);
+      const trainerRef = doc(db, dbNodes.users, trainerId);
+      const userRef = doc(db, dbNodes.users, user.uid);
       await updateDoc(trainerRef, { subscribers: arrayUnion({ id: user.uid, name: user.fullName || user.name || '' }) });
       await updateDoc(userRef, { subscriptions: arrayUnion({ id: trainerId, name: trainerName }) });
       setSubscriptions(prev => ({ ...prev, [trainerId]: true }));
@@ -699,8 +602,8 @@ export default function StaffPortal({ user, onLogout, tickets }) {
   const unsubscribeFromTrainer = async (trainerId, trainerName) => {
     if (!user?.uid) return;
     try {
-      const trainerRef = doc(db, 'bharatam_users', trainerId);
-      const userRef = doc(db, 'bharatam_users', user.uid);
+      const trainerRef = doc(db, dbNodes.users, trainerId);
+      const userRef = doc(db, dbNodes.users, user.uid);
       await updateDoc(trainerRef, { subscribers: arrayRemove({ id: user.uid, name: user.fullName || user.name || '' }) });
       await updateDoc(userRef, { subscriptions: arrayRemove({ id: trainerId, name: trainerName }) });
       setSubscriptions(prev => { const copy = { ...prev }; delete copy[trainerId]; return copy; });
@@ -737,7 +640,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
   };
 
   const [isSaving, setIsSaving] = useState(false);
-  const [isCreateCourseModalOpen, setIsCreateCourseModalOpen] = useState(false);
+  const [preparingThumbnail, setPreparingThumbnail] = useState(false);
   const [isAssessmentSectionOpen, setIsAssessmentSectionOpen] = useState(true);
   const [newCourseForm, setNewCourseForm] = useState({
     title: '',
@@ -841,40 +744,17 @@ export default function StaffPortal({ user, onLogout, tickets }) {
   };
 
   const handleCreateCourse = async (status) => {
-    if (isSaving) return;
+    if (isSaving || preparingThumbnail) return;
     if (status !== 'Draft') {
       try { prepareAssessment(newCourseForm.assessment); }
       catch (error) { alert(error.message); return; }
     }
-    if (!newCourseForm.title.trim() || !newCourseForm.category.trim()) {
+    if (!newCourseForm.title.trim() || !categories.includes(newCourseForm.category)) {
       alert('Please fill in Course Title and Category');
       return;
     }
     try {
       setIsSaving(true);
-      let thumbnailUrl = '';
-
-      if (newCourseForm.thumbnailFile) {
-        // Upload thumbnail — this MUST succeed before creating the course
-        try {
-          const { cdnUrl } = await uploadToBunny(newCourseForm.thumbnailFile, 'bharatm_library/thumbnails');
-          if (!cdnUrl) throw new Error('CDN URL not returned from storage');
-          thumbnailUrl = cdnUrl;
-        } catch (uploadErr) {
-          console.error('Thumbnail upload failed:', uploadErr);
-          alert(
-            'Thumbnail upload failed. Please make sure the backend server is running on port 4000.\n\n' +
-            'Error: ' + (uploadErr.message || uploadErr) +
-            '\n\nRun: cd server && node index.js'
-          );
-          setIsSaving(false);
-          return; // ✋ Stop — do NOT create course without thumbnail
-        }
-      } else if (newCourseForm.thumbnail) {
-        // Use base64 preview as-is (data URL) when no Bunny upload needed
-        thumbnailUrl = newCourseForm.thumbnail;
-      }
-
       const oneTimePriceVal = Number(newCourseForm.price || 0);
       const lifetimePriceVal = Number(newCourseForm.lifetimePrice || newCourseForm.price || 0);
       const limitedTimePriceVal = Number(newCourseForm.limitedTimePrice || newCourseForm.price || 0);
@@ -882,10 +762,12 @@ export default function StaffPortal({ user, onLogout, tickets }) {
         alert('Enter valid non-negative course prices.');
         return;
       }
+      const thumbnailUrl = await courseThumbnail(newCourseForm, uploadToBunny);
       const trainerId = user.uid;
 
       // ONLY include the specified fields in bharatam_courses
       const newCourseData = {
+        mediaKinds: [],
         // Basic Info
         courseName: newCourseForm.title.trim(),
         category: newCourseForm.category,
@@ -925,7 +807,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
         updatedAt: serverTimestamp()
       };
 
-      await addDoc(collection(db, "bharatam_courses"), newCourseData);
+      await addDoc(collection(db, dbNodes.courses), newCourseData);
       setIsCreateCourseModalOpen(false);
       setNewCourseForm({ 
         title: '', 
@@ -948,7 +830,9 @@ export default function StaffPortal({ user, onLogout, tickets }) {
           ]
         }
       });
-      alert("Course created successfully! Now you can upload videos and PDFs from the course list.");
+      alert(thumbnailUrl.startsWith('data:image/')
+        ? 'Course saved with a compressed thumbnail because image storage denied the upload.'
+        : 'Course created successfully! Now you can upload videos and PDFs from the course list.');
     } catch(err) {
       console.error(err);
       alert("Failed to create course: " + err.message);
@@ -961,7 +845,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
     if (!confirm('Submit this course and all its media for Superadmin approval?')) return;
     try {
       const course = courses.find(c => c.id === courseId);
-      await saveReview(doc(db, 'bharatam_courses', courseId), course, 'pending');
+      await saveReview(doc(db, dbNodes.courses, courseId), course, 'pending');
       alert('Course submitted for review.');
     } catch (err) {
       console.error(err);
@@ -1026,10 +910,9 @@ export default function StaffPortal({ user, onLogout, tickets }) {
 
       // Update user profile in Firebase
       if (user?.uid) {
-        const userRef = doc(db, 'bharatam_users', user.uid);
+        const userRef = doc(db, dbNodes.users, user.uid);
         await updateDoc(userRef, {
           fullName: profileData.fullName,
-          phoneNumber: profileData.phone,
           email: profileData.email,
           bankAccount: profileData.bankAccount,
           ifscCode: profileData.ifscCode,
@@ -1526,7 +1409,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
         const text = trainerReplyText[revId];
         if (!text || !text.trim()) return;
         try {
-          await updateDoc(doc(db, 'bharatam_reviews', revId), {
+          await updateDoc(doc(db, dbNodes.reviews, revId), {
             reply: text,
             repliedAt: serverTimestamp()
           });
@@ -1866,7 +1749,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                                 onClick={async () => {
                                   if (confirm('Delete "' + course.title + '"?')) {
                                     try {
-                                      await deleteDoc(doc(db, "bharatam_courses", course.id));
+                                      await deleteDoc(doc(db, dbNodes.courses, course.id));
                                     } catch(err) {
                                       console.error("Failed to delete course", err);
                                       alert("Failed to delete");
@@ -2957,7 +2840,8 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                               type="tel"
                               required
                               value={profileData.phone}
-                              onChange={(e) => setProfileData({...profileData, phone: e.target.value})}
+                              readOnly
+                              title="Verified login number. Changing it requires phone verification."
                               className={`w-full bg-gray-50 pl-11 pr-4 py-3.5 rounded-xl border focus:ring-4 focus:bg-white outline-none transition-all font-semibold text-gray-900 text-sm ${
                                 profileData.phone
                                   ? isPhoneValid
@@ -3422,6 +3306,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
             {/* Header */}
             <div className="flex items-center gap-4 px-6 py-5 bg-white border-b border-gray-100">
               <button
+                disabled={isSaving || preparingThumbnail}
                 onClick={() => setIsCreateCourseModalOpen(false)}
                 className="p-2 hover:bg-gray-50 rounded-xl transition-colors"
               >
@@ -3465,11 +3350,16 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                     <label className="text-xs font-black text-slate-400 uppercase tracking-widest block mb-1">Category</label>
                     <div className="relative">
                       <select
-                        value={newCourseForm.category}
+                        value={categories.includes(newCourseForm.category) ? newCourseForm.category : ''}
+                        disabled={!categories.length}
                         onChange={(e) => setNewCourseForm({ ...newCourseForm, category: e.target.value })}
                         className="w-full bg-slate-50 px-5 py-4 rounded-2xl border border-slate-200 focus:border-orange-500 focus:bg-white outline-none transition-all text-slate-800 font-semibold appearance-none cursor-pointer shadow-sm animate-fade-in"
                       >
-                        <option value="" disabled>Select Category</option>
+                        <option value="" disabled>
+                          {categoryRows === null ? 'Loading categories…' :
+                            categoryRows === 'error' ? 'Unable to load categories. Reopen this form.' :
+                            categories.length ? 'Select Category' : 'No active categories. Contact admin.'}
+                        </option>
                         {categories.map((cat) => (
                           <option key={cat} value={cat}>{cat}</option>
                         ))}
@@ -3534,14 +3424,19 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                       accept="image/*"
                       id="thumbnail-upload"
                       className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files[0];
-                        if (file) {
-                          const reader = new FileReader();
-                          reader.onloadend = () => {
-                            setNewCourseForm({ ...newCourseForm, thumbnail: reader.result, thumbnailFile: file });
-                          };
-                          reader.readAsDataURL(file);
+                      disabled={isSaving || preparingThumbnail}
+                      onChange={async e => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        e.target.value = '';
+                        setPreparingThumbnail(true);
+                        try {
+                          const thumbnail = await prepareCreationImage(file, 720);
+                          setNewCourseForm(prev => ({ ...prev, thumbnail, thumbnailFile: file }));
+                        } catch {
+                          alert('Could not read that thumbnail. Choose a valid JPG, PNG or WebP image.');
+                        } finally {
+                          setPreparingThumbnail(false);
                         }
                       }}
                     />
@@ -3733,7 +3628,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
               <button
                 type="button"
                 onClick={() => handleCreateCourse('Draft')}
-                disabled={isSaving}
+                disabled={isSaving || preparingThumbnail}
                 className="flex-1 py-4 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-500 text-white font-bold shadow-lg shadow-indigo-200 transition-all active:scale-95"
               >
                 Save Draft
@@ -3741,7 +3636,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
               <button
                 type="button"
                 onClick={() => handleCreateCourse('Pending Review')}
-                disabled={isSaving}
+                disabled={isSaving || preparingThumbnail}
                 className="flex-1 py-4 rounded-2xl bg-gradient-to-r from-orange-500 to-orange-400 text-white font-bold shadow-lg shadow-orange-200 transition-all active:scale-95"
               >
                 Submit
@@ -3790,8 +3685,10 @@ export default function StaffPortal({ user, onLogout, tickets }) {
             return;
           }
 
-          const courseRef = doc(db, "bharatam_courses", mediaPanel.courseId);
+          const courseRef = doc(db, dbNodes.courses, mediaPanel.courseId);
           const targetCourse = courses.find(c => c.id === mediaPanel.courseId);
+          if (!targetCourse) return;
+          const upload = courseUpload(courseRef, targetCourse, mediaContentType);
           const updatedVideos = [...(targetCourse.videos || [])];
           const updatedPdfs = [...(targetCourse.pdfs || [])];
           const updatedImages = [...(targetCourse.images || [])];
@@ -3826,12 +3723,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                   const playable = normalizeSavedVideoUrl(cdnUrl);
                   const itemOrder = nextVideoOrder++;
 
-                  const subcolRef = collection(db, "bharatam_courses", mediaPanel.courseId, "videos");
-                  const newDocRef = doc(subcolRef);
-                  const generatedId = newDocRef.id;
-
                   const newItem = {
-                    id: generatedId,
                     title: mediaTitle.trim() || file.name,
                     url: playable,
                     contentType: 'video',
@@ -3859,7 +3751,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                     status: 'pending'
                   };
 
-                  await setDoc(newDocRef, firestoreMediaDoc);
+                  newItem.id = upload.add(firestoreMediaDoc);
                   updatedVideos.push(newItem);
                 }
               } else if (mediaUrl.trim()) {
@@ -3867,12 +3759,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                   const resolved = resolveBunnyVideoUrl(mediaUrl.trim());
                   const itemOrder = nextVideoOrder++;
 
-                  const subcolRef = collection(db, "bharatam_courses", mediaPanel.courseId, "videos");
-                  const newDocRef = doc(subcolRef);
-                  const generatedId = newDocRef.id;
-
                   const newItem = {
-                    id: generatedId,
                     title: mediaTitle.trim() || 'Video Upload',
                     url: resolved,
                     contentType: 'video',
@@ -3900,7 +3787,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                     status: 'pending'
                   };
 
-                  await setDoc(newDocRef, firestoreMediaDoc);
+                  newItem.id = upload.add(firestoreMediaDoc);
                   updatedVideos.push(newItem);
               } else {
                 alert('Please select at least one video file or provide a Bunny URL');
@@ -3917,20 +3804,11 @@ export default function StaffPortal({ user, onLogout, tickets }) {
               const cdnUrl = await uploadFile(file, folder);
               if (!cdnUrl) throw Error('Storage returned no file URL. Please retry the upload.');
 
-              const subcolRefPdfs = collection(db, "bharatam_courses", mediaPanel.courseId, "pdfs");
-              const subcolRefPdf = collection(db, "bharatam_courses", mediaPanel.courseId, "pdf");
-              const subcolRefImages = collection(db, "bharatam_courses", mediaPanel.courseId, "images");
-              const subcolRefAchievements = collection(db, "bharatam_courses", mediaPanel.courseId, "achievements");
-              
-              const targetSubcolRef = mediaContentType === 'pdf' ? subcolRefPdfs : (mediaContentType === 'achievement' ? subcolRefAchievements : subcolRefImages);
-              const newDocRef = doc(targetSubcolRef);
-              const generatedId = newDocRef.id;
               const itemOrder = mediaContentType === 'pdf'
                 ? getNextMediaOrder(updatedPdfs)
                 : (mediaContentType === 'achievement' ? getNextMediaOrder(updatedAchievements) : getNextMediaOrder(updatedImages));
 
               const newItem = {
-                id: generatedId,
                 title: mediaTitle.trim() || file.name,
                 url: cdnUrl,
                 contentType: mediaContentType,
@@ -3958,22 +3836,16 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                 status: 'pending'
               };
 
-              await setDoc(newDocRef, firestoreMediaDoc);
+              newItem.id = upload.add(firestoreMediaDoc);
               
-              // Also write to "pdf" if it is a pdf
-              if (mediaContentType === 'pdf') {
-                    // No longer writing to legacy 'pdf' subcollection — only use 'pdfs'
-              }
-
               if (mediaContentType === 'pdf') updatedPdfs.push(newItem);
               if (mediaContentType === 'image') updatedImages.push(newItem);
               if (mediaContentType === 'achievement') updatedAchievements.push(newItem);
             }
 
-            await updateDoc(courseRef, {
+            await upload.commit({
               hasPendingContent: true,
-              contentApprovalStatus: 'pending',
-              updatedAt: serverTimestamp()
+              contentApprovalStatus: 'pending'
             });
 
             setCourses(prevCourses => prevCourses.map(c => {
@@ -3993,7 +3865,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
         const handleRemoveMedia = async (itemId, itemType) => {
           if (!confirm('Are you sure you want to delete this upload?')) return;
 
-          const courseRef = doc(db, "bharatam_courses", mediaPanel.courseId);
+          const courseRef = doc(db, dbNodes.courses, mediaPanel.courseId);
           const targetCourse = courses.find(c => c.id === mediaPanel.courseId);
           if (!targetCourse) {
             alert('Course not found');
@@ -4006,42 +3878,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
           const updatedAchievements = itemType === 'achievement' ? (targetCourse.achievements || []).filter(a => a.id !== itemId) : targetCourse.achievements || [];
 
           try {
-            // Ensure parent course doc exists before calling update/delete in a batch
-            const courseSnap = await getDoc(courseRef);
-            if (!courseSnap.exists()) {
-              // Course doc missing — delete subcollection doc only and update local state
-              if (itemType === 'video' || itemType === 'pdf' || itemType === 'achievement') {
-                try {
-                  const sub = itemType === 'video' ? 'videos' : (itemType === 'achievement' ? 'achievements' : 'pdfs');
-                  const mediaDocRef = doc(db, "bharatam_courses", mediaPanel.courseId, sub, itemId);
-                  await deleteDoc(mediaDocRef);
-                } catch (subErr) {
-                  console.error('Failed to delete subcollection doc when parent missing:', subErr);
-                  alert('Failed to remove media (subcollection delete failed): ' + (subErr.message || subErr));
-                  return;
-                }
-              }
-
-              // Update local state to remove item from UI even though parent doc is gone
-              setCourses(prevCourses => prevCourses.map(c => {
-                if (c.id !== mediaPanel.courseId) return c;
-                return { ...c, videos: updatedVideos, pdfs: updatedPdfs, images: updatedImages, achievements: updatedAchievements };
-              }));
-              return;
-            }
-
-            const batch = writeBatch(db);
-            batch.update(courseRef, {
-              updatedAt: new Date()
-            });
-
-            if (itemType === 'video' || itemType === 'pdf' || itemType === 'achievement') {
-              const sub = itemType === 'video' ? 'videos' : (itemType === 'achievement' ? 'achievements' : 'pdfs');
-              const mediaDocRef = doc(db, "bharatam_courses", mediaPanel.courseId, sub, itemId);
-              batch.delete(mediaDocRef);
-            }
-
-            await batch.commit();
+            await removeCourseFile(courseRef, itemType, itemId);
 
             setCourses(prevCourses => prevCourses.map(c => {
               if (c.id !== mediaPanel.courseId) return c;

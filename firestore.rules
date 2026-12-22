@@ -41,7 +41,7 @@ service cloud.firestore {
       allow update: if isAuthenticated() && request.auth.uid == userId &&
         resource.data.get('isBlocked', false) == false &&
         !request.resource.data.diff(resource.data).affectedKeys()
-          .hasAny(['uid', 'role', 'isSuperAdmin', 'companyId', 'authUid', 'isBlocked', 'password']);
+          .hasAny(['uid', 'role', 'isSuperAdmin', 'companyId', 'authUid', 'isBlocked', 'password', 'phoneNumber']);
       allow update: if isSuperAdmin();
     }
 
@@ -69,6 +69,101 @@ service cloud.firestore {
         !request.resource.data.keys().hasAny(['password']) &&
         request.resource.data.id == companyId &&
         getAfter(/databases/$(database)/documents/bharatam_users/$(request.resource.data.authUid)).data.companyId == companyId;
+    }
+
+    match /careerGuidance/{applicationId} {
+      function ownsApplication() {
+        return isAuthenticated() && request.auth.uid == applicationId;
+      }
+      function inlineResume(url) {
+        return url is string && url.size() <= 955840 &&
+          url.matches('data:application/(pdf|msword|vnd[.]openxmlformats-officedocument[.]wordprocessingml[.]document);base64,[A-Za-z0-9+/]+={0,2}');
+      }
+      function submission(after) {
+        return after.studentId == applicationId && after.status == 'PENDING_REVIEW' &&
+          after.submittedAt == request.time && after.updatedAt == request.time &&
+          after.adminFeedback == '' && after.currentResumeName is string &&
+          after.currentResumeName.size() > 0 && inlineResume(after.currentResumeUrl);
+      }
+      function submissionFields() {
+        return ['studentId','studentName','email','contactNumber','courseId','courseName',
+          'completedCourseIds','completedCourses','currentResumeUrl','currentResumeName','status',
+          'adminFeedback','submittedAt','updatedAt'];
+      }
+      function missingLegacyFile(before) {
+        return before.studentId == applicationId &&
+          before.status in ['PENDING_REVIEW', 'RESUBMITTED', 'VERIFIED'] &&
+          (before.get('currentResumeUrl', '') == '' ||
+            before.currentResumeUrl.matches('https://firebasestorage[.]googleapis[.]com/v0/b/bharatam-lms[.]appspot[.]com/o/.*'));
+      }
+      function replacement(before, after) {
+        return before.studentId == applicationId &&
+          before.status in ['NEEDS_MODIFICATION', 'MODIFICATION_REQUIRED'] &&
+          after.status == 'RESUBMITTED' && after.updatedAt == request.time &&
+          after.currentResumeName is string && after.currentResumeName.size() > 0 &&
+          after.currentResumeUrl != before.get('currentResumeUrl', '') &&
+          (inlineResume(after.currentResumeUrl) ||
+            (applicationId.matches('[A-Za-z0-9_-]+') &&
+             after.currentResumeUrl.matches('https://firebasestorage[.]googleapis[.]com/v0/b/bharatam-f3cd7[.]firebasestorage[.]app/o/career_guidance%2F' + applicationId + '%2Fresumes%2F[0-9]+[.](pdf|doc|docx)[?].+')));
+      }
+      allow get: if ownsApplication() && (resource == null || resource.data.studentId == applicationId);
+      allow create: if ownsApplication() && submission(request.resource.data) &&
+        request.resource.data.keys().hasOnly(submissionFields());
+      allow update: if ownsApplication() && missingLegacyFile(resource.data) && submission(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(submissionFields());
+      allow update: if ownsApplication() && replacement(resource.data, request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['currentResumeName', 'currentResumeUrl', 'updatedAt', 'status', 'email', 'contactNumber']);
+      match /messages/{messageId} {
+        function application() {
+          return get(/databases/$(database)/documents/careerGuidance/$(applicationId)).data;
+        }
+        function linkedTrainer() {
+          return isTrainer() && (ownsApplication() ||
+            application().get('trainerId', '') == request.auth.uid);
+        }
+        function studentOwner() {
+          return ownsApplication() &&
+            (!exists(/databases/$(database)/documents/bharatam_users/$(request.auth.uid)) ||
+              (myProfile().get('isBlocked', false) == false &&
+               myProfile().get('isSuperAdmin', false) == false &&
+               myProfile().role in ['student', 'learner']));
+        }
+        function validMessage(m) {
+          return m.keys().hasOnly(['senderId', 'senderName', 'senderRole', 'message', 'createdAt']) &&
+            m.senderId == request.auth.uid && m.createdAt == request.time &&
+            m.senderName is string && m.senderName.size() > 0 &&
+            m.message is string && m.message.matches('(?s).*[^\\s].*') &&
+            ((m.senderRole == 'student' && studentOwner()) ||
+             (m.senderRole == 'admin' && isSuperAdmin()) ||
+             (m.senderRole == 'trainer' && linkedTrainer()));
+        }
+        allow read: if isAuthenticated() && (studentOwner() || isSuperAdmin() || linkedTrainer());
+        allow create: if isAuthenticated() && application().get('studentId', applicationId) == applicationId &&
+          validMessage(request.resource.data);
+      }
+      match /resumeVersions/{versionId} {
+        function parent() {
+          return /databases/$(database)/documents/careerGuidance/$(applicationId);
+        }
+        allow read: if ownsApplication() && (!exists(parent()) || get(parent()).data.studentId == applicationId);
+        allow create: if ownsApplication() &&
+          (submission(getAfter(parent()).data) || replacement(get(parent()).data, getAfter(parent()).data)) &&
+          request.resource.data.versionId == versionId &&
+          request.resource.data.submittedBy == applicationId &&
+          request.resource.data.submittedAt == request.time &&
+          request.resource.data.status == getAfter(parent()).data.status &&
+          request.resource.data.resumeUrl == getAfter(parent()).data.currentResumeUrl &&
+          request.resource.data.fileName == getAfter(parent()).data.currentResumeName;
+      }
+      allow read: if isSuperAdmin();
+      allow update: if isSuperAdmin() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'adminFeedback', 'updatedAt']) &&
+        (request.resource.data.status == 'VERIFIED' ||
+          (request.resource.data.status in ['NEEDS_MODIFICATION', 'MODIFICATION_REQUIRED'] &&
+            request.resource.data.adminFeedback.size() > 0)) &&
+        request.resource.data.adminFeedback is string &&
+        request.resource.data.updatedAt == request.time;
     }
 
     match /bharatam_job_applications/{applicationId} {

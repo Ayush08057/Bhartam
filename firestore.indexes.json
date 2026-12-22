@@ -43,5 +43,13 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    { "collectionGroup": "bharatam_courses", "fieldPath": "thumbnailUrl", "indexes": [] },
+    { "collectionGroup": "bharatam_courses", "fieldPath": "description", "indexes": [] },
+    { "collectionGroup": "bharatam_courses", "fieldPath": "assessment", "indexes": [] },
+    { "collectionGroup": "bharatam_courses", "fieldPath": "mediaKinds", "indexes": [] },
+    { "collectionGroup": "bharatam_partner_companies", "fieldPath": "logoUrl", "indexes": [] },
+    { "collectionGroup": "bharatam_partner_companies", "fieldPath": "description", "indexes": [] },
+    { "collectionGroup": "notification_state", "fieldPath": "seen", "indexes": [] }
+  ]
 }

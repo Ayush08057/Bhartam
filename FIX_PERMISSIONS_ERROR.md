@@ -201,16 +201,11 @@ node index.js
 Make sure you see: `Server listening on http://localhost:4000`
 
 ### Issue 3: Thumbnail upload fails
-**Solution:**
-1. Ensure backend server is running (see above)
-2. Check that `.env` file has all Bunny.net credentials:
-   ```env
-   VITE_BUNNY_STORAGE_ZONE=bhartamproject
-   VITE_BUNNY_STORAGE_ENDPOINT=https://storage.bunnycdn.com
-   VITE_BUNNY_ACCESS_KEY=ee76b2b6-6b5a-418c-9afbe57e1282-1cfa-42d7
-   VITE_BUNNY_CDN_URL=https://bhartamproject.b-cdn.net
-   ```
-3. Test backend: Open http://localhost:4000 in browser (should show "Bunny upload proxy running")
+
+1. Open the Access tab of your [Bunny Storage zone](https://bunny.net/docs/storage/http). Rotate any zone password previously shared in client files or documentation.
+2. Set BUNNY_STORAGE_ZONE, BUNNY_STORAGE_ENDPOINT, BUNNY_ACCESS_KEY and BUNNY_CDN_URL in the ignored server/.env file. Use the HTTPS endpoint for the primary region and the storage zone password. Keep credentials out of VITE_ variables.
+3. From the project root, run `npm run check:services`. The storage check tests read access only. A 401 means the provider rejected the current settings. The SMS checks report separately.
+4. Restart the API after editing server/.env. An admin or trainer course can keep a small compressed thumbnail when Bunny returns 401 or 403. Other file uploads still need working storage access.
 
 ### Issue 4: Video uploaded but not showing
 **Solution:**

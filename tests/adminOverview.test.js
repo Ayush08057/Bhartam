@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { courseStatus, enrollmentTotal, recentUploads, revenueBreakdown, watchPurchases } from '../src/utils/adminOverview.js';
 import { weeklySeries } from '../src/utils/displayData.js';
+import { studentEnrollments } from '../src/utils/studentEnrollments.js';
 
 test('live fallback sources switch without combining or accepting stale updates', () => {
   const listeners = new Map();
@@ -53,4 +54,36 @@ test('overview dates support timestamps and ISO strings without changing course 
   const courses = [{}, { createdAt: now.toISOString() }, { createdAt: { seconds: 123 } }];
   assert.deepEqual(recentUploads(courses), [courses[1], courses[2], courses[0]]);
   assert.deepEqual(weeklySeries([{ purchasedAt: now }, { timestamp: now }, {}], undefined, now), [0, 0, 0, 0, 2]);
+});
+
+test('enrollments combine direct records and successful full-course purchases only', () => {
+  const paid = { student_id: 's', course_id: 'c', payment_status: 'success', purchaseType: 'course', amountPaid: 299 };
+  const rows = studentEnrollments([
+    { userId: 's', courseId: 'c', status: 'completed', progressPercentage: 100 },
+    { studentId: 'new', courseId: 'free', amount: 0, status: 'active' }
+  ], [paid, { ...paid, userId: 'another' }, { ...paid, userId: 'another' },
+    { ...paid, userId: 'video', videoId: 'lesson' }, { ...paid, userId: 'failed', status: 'failed' },
+    { ...paid, userId: 'cancelled', payment_status: 'refunded' }, { ...paid, userId: 'module', purchaseType: 'module' },
+    { userId: 'missing-course', status: 'success' }],
+  [{ id: 'c', courseName: 'Science', trainerId: 't' }], [{ id: 't', fullName: 'Trainer A' }], [{ id: 's', name: 'Student A' }]);
+  assert.equal(rows.length, 3);
+  const direct = rows.find(r => r.studentId === 's');
+  assert.equal(direct.direct, true);
+  assert.equal(direct.progress, '100%');
+  assert.equal(direct.student, 'Student A');
+  assert.equal(direct.trainer, 'Trainer A');
+  assert.equal(direct.course, 'Science');
+  assert.equal(rows.find(r => r.studentId === 'new').amount, 'Free');
+  const purchase = rows.find(r => !r.direct);
+  assert.equal(purchase.student, 'another');
+  assert.equal(purchase.amount, '₹299');
+  assert.equal(purchase.progress, '—');
+});
+
+test('enrollment rows are unique per student and course, newest record first', () => {
+  const item = { userId: 'u', courseId: 'course', status: 'paid', createdAt: { seconds: 1 } };
+  const rows = studentEnrollments([], [item, { ...item, courseId: 'other' }, { ...item, createdAt: { seconds: 2 } }]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].time, 2000);
+  assert.deepEqual(studentEnrollments([], [], [{ id: 'course', enrollmentCount: 20 }]), []);
 });

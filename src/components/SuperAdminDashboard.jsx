@@ -1,9 +1,12 @@
+import { dbNodes } from '../utils/firestoreSchema.js';
+import { starterCategories } from '../utils/courseCategories';
+import { courseUpload, readCourseMedia, removeCourseFile } from '../utils/courseMedia';
 import { changeTicket, filterTickets } from '../utils/supportTickets';
 import { withdrawalAction } from '../utils/withdrawals';
 import NotificationBell from './NotificationBell';
-import { needsReview, saveReview } from '../utils/courseReview';
+import { materialStatus, needsReview, reviewPrice, reviewSummary, saveReview, validCommission } from '../utils/courseReview';
 import CourseCertificate from './CourseCertificate';
-import { Fragment, useState, useEffect } from 'react';
+import { Fragment, useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard,
@@ -92,12 +95,41 @@ import {
 } from 'lucide-react';
 import { db, auth } from '../firebase';
 import { savePartner, publicCompany } from '../utils/companyAccess';
-import { collection, doc, updateDoc, onSnapshot, addDoc, setDoc, deleteDoc, getDocs, getDoc, serverTimestamp } from 'firebase/firestore';
+import { courseThumbnail, prepareCreationImage } from '../utils/creationImages';
+import { collection, doc, updateDoc, onSnapshot, addDoc, setDoc, deleteDoc, serverTimestamp, runTransaction } from 'firebase/firestore';
 import { uploadToBunny, uploadToBunnyStream, normalizeBunnyUrl, resolveBunnyVideoUrl } from '../utils/bunny';
 import { createBackup, restoreBackup } from '../utils/backupRestore';
-import { watchPurchases, enrollmentTotal, revenueBreakdown, recentUploads, courseStatus } from '../utils/adminOverview';
+import { watchPurchases, revenueBreakdown, recentUploads, courseStatus } from '../utils/adminOverview';
+import { studentEnrollments } from '../utils/studentEnrollments';
+import StudentEnrollments from './StudentEnrollments';
+import ResumeViewer from './ResumeViewer';
+import ResumeChangeRequest from './ResumeChangeRequest';
+import CareerMessages from './CareerMessages';
+import { readResume } from '../utils/resumeFile';
 import { weeklySeries, webinarAttendees, capacityLabel } from '../utils/displayData';
-import { courseUpdates } from '../utils/collectionReads';
+import { courseUpdates, mapSnapshotRows } from '../utils/collectionReads';
+
+import { careerApplication, careerTabs, matchesCareerTab } from '../utils/careerApplications';
+
+const readRow = snapshot => ({ ...snapshot.data(), id: snapshot.id });
+const createdTime = row => row.createdAt?.toMillis?.() ?? (new Date(row.createdAt || 0).getTime() || 0);
+
+// Only the active section owns a listener. Opening a related modal keeps it
+// alive, and changing unrelated tabs never restarts the core dashboard reads.
+function useSectionRows(enabled, name, setRows, map = readRow, newestFirst = false) {
+  useEffect(() => {
+    if (!enabled) return;
+    const mapRows = mapSnapshotRows(map);
+    return onSnapshot(collection(db, name), snapshot => {
+      const rows = mapRows(snapshot);
+      if (newestFirst) rows.sort((a, b) => createdTime(b) - createdTime(a));
+      setRows(rows);
+    }, error => {
+      console.warn('Failed to read ' + name, error);
+      setRows([]);
+    });
+  }, [enabled, name, setRows, map, newestFirst]);
+}
 
 export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, tickets }) {
   const [activeTab, setActiveTab] = useState('overview');
@@ -230,65 +262,19 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     ribbonTag: ''
   });
 
-  // Helper to map job application submissions to career guidance student cards
-  const mapJobApplicationToCareerStudent = (appl) => ({
-    id: appl.id,
-    studentId: appl.studentId || `std_${(appl.id || '').slice(-5)}`,
-    studentName: appl.studentName || 'Student Applicant',
-    initial: (appl.studentName || 'S').charAt(0).toUpperCase(),
-    email: appl.email || '',
-    phone: appl.phone || '',
-    verified: appl.status === 'Verified',
-    status: appl.status === 'Under Review' ? 'Pending' : (appl.status || 'Pending'),
-    submittedOn: appl.submittedOn || new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
-    appliedCompany: appl.companyName || 'Corporate Partner',
-    appliedJobTitle: appl.jobTitle || 'Job Opening',
-    qualification: appl.qualification || 'Graduate',
-    percentage: appl.percentage || '',
-    experience: appl.experience || 'Fresher',
-    completedCourse: {
-      id: appl.companyId || 'comp-ref',
-      title: `${appl.jobTitle || 'Job Opening'} — ${appl.companyName || 'Corporate Partner'}`,
-      category: `Qualification: ${appl.qualification || 'BCA'} ${appl.percentage ? '(' + appl.percentage + '%)' : ''}`,
-      trainer: `Experience: ${appl.experience || 'Fresher'}`,
-      duration: `Company: ${appl.companyName || 'Partner'}`,
-      description: `Student applied for ${appl.jobTitle || 'Position'} at ${appl.companyName || 'Partner'}. Qualification: ${appl.qualification || 'Graduate'}, Percentage: ${appl.percentage || 'N/A'}, Experience: ${appl.experience || 'Fresher'}.`,
-      status: 'APPLIED'
-    },
-    resume: {
-      fileName: appl.resume || 'Resume_Attached.pdf',
-      fileUrl: appl.resumeUrl || '#',
-      status: appl.status === 'Verified' ? 'Verified' : 'Pending'
-    },
-    notepadUpdates: appl.notepadUpdates || [],
-    emailHistory: appl.emailHistory || []
-  });
-
-  // Career Guidance & Student Placement state (matches mobile app screenshot)
-  const [careerStudentsList, setCareerStudentsList] = useState(() => {
-
-    try {
-      const raw = localStorage.getItem('bharatam_job_applications');
-      if (raw) {
-        const stored = JSON.parse(raw);
-        if (Array.isArray(stored) && stored.length > 0) {
-          const mapped = stored.map(mapJobApplicationToCareerStudent);
-          return mapped;
-        }
-      }
-    } catch (e) {
-      console.warn("Could not parse bharatam_job_applications", e);
-    }
-    return [];
-  });
+  const [careerStudentsList, setCareerStudentsList] = useState([]);
+  const [careerLoad, setCareerLoad] = useState('loading');
   const [selectedCareerStudentId, setSelectedCareerStudentId] = useState(null);
   const [careerNotepadInput, setCareerNotepadInput] = useState('');
+  const [careerSessionNotes, setCareerSessionNotes] = useState({});
+  const currentNoteKey = JSON.stringify([user?.uid, selectedCareerStudentId]);
   const [careerFilterTab, setCareerFilterTab] = useState('All');
   const [isSendCareerEmailOpen, setIsSendCareerEmailOpen] = useState(false);
-  const [careerEmailForm, setCareerEmailForm] = useState({
+  const defaultCareerEmail = {
     subject: 'Career Guidance & Placement Opportunity',
     body: 'Dear Learner,\n\nWe are pleased to inform you that following the completion of your course, your resume has been reviewed and shortlisted for upcoming placement drives.\n\nBest regards,\nBharatam Placement Cell'
-  });
+  };
+  const [careerEmailForm, setCareerEmailForm] = useState(defaultCareerEmail);
 
   // Career Guidance state (Mentorship & Resources)
   const [careerGuidanceList, setCareerGuidanceList] = useState([]);
@@ -304,6 +290,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const [isAddCompanyOpen, setIsAddCompanyOpen] = useState(false);
   const [editingCompanyId, setEditingCompanyId] = useState(null);
   const [savingCompany, setSavingCompany] = useState(false);
+  const [preparingLogo, setPreparingLogo] = useState(false);
   const editingPartner = companiesList.find(company => company.id === editingCompanyId);
   const accountLinked = Boolean(editingPartner?.authUid);
   const [companyCopiedId, setCompanyCopiedId] = useState(null);
@@ -316,23 +303,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     website: '',
     location: '',
     description: '',
-    tagline: 'Innovating Tomorrow, Together...',
-    industry: 'IT / Software',
-    phone: '',
-    contactPerson: '',
-    targetCourse: 'banking course',
-    jobPositions: '',
-    requiredSkills: '',
-    salaryPackage: '',
-    jobType: 'Full Time',
-    experienceRequired: 'Fresher / Experienced',
-    eligibility: 'BCA, BCS, B.Sc, BE, B.Tech',
-    minPercentage: '60%',
-    lastDateToApply: '',
-    responsibilities: 'Develop, test, and deploy robust and maintainable frontend and backend code.\nCollaborate with product designers and engineering teams in fast-paced sprints.\nTroubleshoot and resolve software issues, optimizing for performance and scalability.\nParticipate actively in architectural reviews, system design, and quality assurance.',
-    benefits: 'Competitive Salary\nHealth Insurance\nLearning & Growth Opportunities\nFlexible Work Culture',
-    customFields: [],
-    status: 'Active'
+    tagline: ''
   };
   const [companyFormData, setCompanyFormData] = useState(initialCompanyFormData);
 
@@ -353,6 +324,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const [learnersList, setLearnersList] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [purchasesList, setPurchasesList] = useState([]);
+  const [enrollmentPurchases, setEnrollmentPurchases] = useState(null);
   const [payoutsList, setPayoutsList] = useState([]);
 
   const getPurchaseAmount = (purchase) => {
@@ -370,6 +342,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
   // Create Course State
   const [isCreateCourseOpen, setIsCreateCourseOpen] = useState(false);
+  const [preparingThumbnail, setPreparingThumbnail] = useState(false);
+  const [publishingCourse, setPublishingCourse] = useState(false);
   // Overview card selection — which card is active (drives graph highlight)
   const [activeOverviewCard, setActiveOverviewCard] = useState(null); // null | 'earnings' | 'students' | 'courses' | 'enrollments'
   const [newCourseForm, setNewCourseForm] = useState({
@@ -418,6 +392,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const [approveCourseModal, setApproveCourseModal] = useState(null);
   const [approveCommissionInput, setApproveCommissionInput] = useState('');
   const [useCustomCommission, setUseCustomCommission] = useState(false);
+  const [reviewingId, setReviewingId] = useState(null);
+  const [reviewMessage, setReviewMessage] = useState('');
+  const commissionValid = useCustomCommission
+    ? approveCommissionInput !== '' && validCommission(Number(approveCommissionInput))
+    : validCommission(globalCommission) || reviewPrice(approveCourseModal?.price) === 'Free';
+
+  useEffect(() => {
+    if (!reviewMessage) return;
+    const timer = setTimeout(() => setReviewMessage(''), 5000);
+    return () => clearTimeout(timer);
+  }, [reviewMessage]);
 
   // Global Promotion Notification States
   const [promoSettings, setPromoSettings] = useState({ enabled: false, message: '', courseId: '', linkUrl: '', endsAt: '' });
@@ -455,14 +440,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const [updatingUserRoleId, setUpdatingUserRoleId] = useState(null);
 
   const [isAuditLogsOpen, setIsAuditLogsOpen] = useState(false);
-  const [auditLogsList, setAuditLogsList] = useState(() => {
-    try {
-      const raw = localStorage.getItem('bharatam_audit_logs');
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [auditLogsList, setAuditLogsList] = useState([]);
   const [auditLogFilter, setAuditLogFilter] = useState('all'); // 'all' | 'security' | 'settings' | 'course' | 'payout' | 'system'
   const [auditLogSearch, setAuditLogSearch] = useState('');
 
@@ -543,6 +521,45 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     { id: 'settings', icon: Settings, label: 'System Settings' },
   ];
 
+  const careerOpen = activeTab === 'career_guidance';
+  const showEnrollments = activeTab === 'overview' || activeTab === 'student_enrollments';
+  const [enrollmentDocs, setEnrollmentDocs] = useState(null);
+  useEffect(() => {
+    if (!showEnrollments) return;
+    setEnrollmentDocs(null);
+    return onSnapshot(collection(db, dbNodes.enrollments),
+      snapshot => setEnrollmentDocs(snapshot.docs.map(readRow)),
+      () => setEnrollmentDocs('error'));
+  }, [showEnrollments]);
+  const enrollmentError = enrollmentDocs === 'error' || enrollmentPurchases === 'error';
+  const enrollmentLoading = enrollmentDocs === null || enrollmentPurchases === null;
+  const enrollmentRows = useMemo(() => showEnrollments && Array.isArray(enrollmentDocs) && Array.isArray(enrollmentPurchases)
+    ? studentEnrollments(enrollmentDocs, enrollmentPurchases, coursesList, usersList, learnersList)
+    : [], [showEnrollments, enrollmentDocs, enrollmentPurchases, coursesList, usersList, learnersList]);
+  useSectionRows(isManageAdsOpen || activeTab === 'advertisements', dbNodes.advertisements, setAdvertisements, readRow, true);
+  useSectionRows(isAddCategoryOpen || isCreateCourseOpen, dbNodes.categories, setCategoriesList, readRow, true);
+  useSectionRows(isAddCategoryOpen, dbNodes.tags, setTagsList, readRow, true);
+  useSectionRows(activeTab === 'trainer_wallet', dbNodes.wallets, setTrainerWalletsList);
+  useSectionRows(activeTab === 'support', dbNodes.faqs, setSupportFaqs);
+  useSectionRows(activeTab === 'reviews', dbNodes.reviews, setReviewsList, readRow, true);
+  useSectionRows(activeTab === 'webinars' || isAddWebinarOpen, dbNodes.webinars, setWebinarsList);
+  useSectionRows(activeTab === 'subscription' || isAddSubscriptionOpen, dbNodes.subscriptions, setSubscriptionsList);
+  useSectionRows(isAddGuidanceOpen, dbNodes.guidance, setCareerGuidanceList);
+  useSectionRows(careerOpen || isAddCompanyOpen, dbNodes.companies, setCompaniesList, publicCompany);
+  useEffect(() => {
+    if (!careerOpen || careerSubTab !== 'students') return;
+    setCareerLoad('loading');
+    const mapApplications = mapSnapshotRows(d => careerApplication(readRow(d)));
+    return onSnapshot(collection(db, dbNodes.careerApplications), snapshot => {
+      setCareerStudentsList(mapApplications(snapshot));
+      setCareerLoad('ready');
+    }, () => {
+      setCareerStudentsList([]);
+      setCareerLoad('error');
+    });
+  }, [careerOpen, careerSubTab]);
+  useSectionRows(activeTab === 'settings' || isAuditLogsOpen, dbNodes.audit, setAuditLogsList, readRow, true);
+
   // Fetch courses and users from Firestore real-time
   useEffect(() => {
     const handleCourseError = error => {
@@ -567,137 +584,33 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
         status: courseStatus(courseData)
       };
 
-      // Fetch videos subcollection
-      let subVideos = [];
-      try {
-        const videosSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "videos"));
-        subVideos = videosSnap.docs.map(d => {
-          const data = d.data();
-          // Determine status consistently
-          let status = 'Pending';
-          if (data.approvalStatus === 'approved' || data.status === 'active') {
-            status = 'Approved';
-          } else if (data.approvalStatus === 'rejected' || data.status === 'rejected') {
-            status = 'Rejected';
-          }
-
-          return {
-            id: d.id,
-            title: data.fileName || data.title || '',
-            url: data.bunnyVideoId || data.url || '',
-            contentType: data.contentType || 'video',
-            accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
-            status: status,
-            approvalStatus: data.approvalStatus || (status === 'Approved' ? 'approved' : 'pending'),
-            addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
-            ...data
-          };
-        });
-      } catch (e) {
-        // ignore
-      }
-
-      // Fetch pdfs subcollection
-      let subPdfs = [];
-      try {
-        const pdfsSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "pdfs"));
-        const processPdfDoc = d => {
-          const data = d.data();
-          // Determine status consistently
-          let status = 'Pending';
-          if (data.approvalStatus === 'approved' || data.status === 'active') {
-            status = 'Approved';
-          } else if (data.approvalStatus === 'rejected' || data.status === 'rejected') {
-            status = 'Rejected';
-          }
-
-          return {
-            id: d.id,
-            title: data.fileName || data.title || '',
-            url: data.storageUrl || data.bunnyVideoId || data.url || '',
-            contentType: data.contentType || 'pdf',
-            accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
-            status: status,
-            approvalStatus: data.approvalStatus || (status === 'Approved' ? 'approved' : 'pending'),
-            addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
-            ...data
-          };
-        };
-        subPdfs = pdfsSnap.docs.map(processPdfDoc);
-      } catch (e) {
-        // ignore
-      }
-
-      // Fetch achievements subcollection
-      let subAchievements = [];
-      try {
-        const achievementsSnap = await getDocs(collection(db, "bharatam_courses", courseDoc.id, "achievements"));
-        const processAchievementDoc = d => {
-          const data = d.data();
-          let status = 'Pending';
-          if (data.approvalStatus === 'approved' || data.status === 'active') {
-            status = 'Approved';
-          } else if (data.approvalStatus === 'rejected' || data.status === 'rejected') {
-            status = 'Rejected';
-          }
-
-          return {
-            id: d.id,
-            title: data.fileName || data.title || '',
-            url: data.storageUrl || data.url || '',
-            contentType: data.contentType || 'achievement',
-            accessType: data.isFree ? 'free' : (data.accessType || 'paid'),
-            status: status,
-            approvalStatus: data.approvalStatus || (status === 'Approved' ? 'approved' : 'pending'),
-            addedAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : '',
-            ...data
-          };
-        };
-        subAchievements = achievementsSnap.docs.map(processAchievementDoc);
-      } catch (e) {
-        // ignore
-      }
-
-      return {
-        ...mappedCourseData,
-        videos: subVideos.length > 0 ? subVideos : (mappedCourseData.videos || []),
-        pdfs: subPdfs.length > 0 ? subPdfs : (mappedCourseData.pdfs || []),
-        achievements: subAchievements.length > 0 ? subAchievements : (mappedCourseData.achievements || [])
-      };
+      const media = await readCourseMedia(courseDoc.ref, courseData);
+      return { ...mappedCourseData, ...media };
     }, applyChanges => {
       setCoursesList(applyChanges);
       setIsLoading(false);
     }, handleCourseError);
-    const unsubscribeCourses = onSnapshot(collection(db, "bharatam_courses"), updates.next, error => {
+    const unsubscribeCourses = onSnapshot(collection(db, dbNodes.courses), updates.next, error => {
       updates.close();
       handleCourseError(error);
     });
 
     // Fetch users from bharatam_users (for trainers and admins)
-    const unsubscribeUsers = onSnapshot(collection(db, "bharatam_users"), (snapshot) => {
-      const fetchedUsers = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      }));
-      setUsersList(fetchedUsers);
+    const fromDocument = doc => ({ id: doc.id, ...doc.data() });
+    const users = mapSnapshotRows(fromDocument);
+    const learners = mapSnapshotRows(fromDocument);
+    const payouts = mapSnapshotRows(fromDocument);
+    const withdrawals = mapSnapshotRows(fromDocument);
+    const unsubscribeUsers = onSnapshot(collection(db, dbNodes.users), (snapshot) => {
+      setUsersList(users(snapshot));
     }, (error) => {
       console.error("Error fetching users:", error);
       setUsersList([]);
     });
 
     // Fetch learners from learners collection (for students count)
-    const unsubscribeLearners = onSnapshot(collection(db, "learners"), (snapshot) => {
-      const fetchedLearners = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      }));
-
-      console.log('📊 SuperAdmin Dashboard - Learners fetched:', {
-        totalLearners: fetchedLearners.length,
-        source: 'learners collection'
-      });
-
-      setLearnersList(fetchedLearners);
+    const unsubscribeLearners = onSnapshot(collection(db, dbNodes.learners), (snapshot) => {
+      setLearnersList(learners(snapshot));
     }, (error) => {
       console.error("Error fetching learners:", error);
       // Fallback: try to get students from bharatam_users if learners collection fails
@@ -705,69 +618,30 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       setLearnersList([]);
     });
 
-    const unsubscribeAds = onSnapshot(collection(db, "advertisements"), (snapshot) => {
-      const fetchedAds = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })).sort((a, b) => {
-        const aTime = a.createdAt?.seconds ? a.createdAt.seconds : new Date(a.createdAt || 0).getTime();
-        const bTime = b.createdAt?.seconds ? b.createdAt.seconds : new Date(b.createdAt || 0).getTime();
-        return bTime - aTime;
-      });
-      setAdvertisements(fetchedAds);
-    }, (error) => {
-      console.error("Error fetching advertisements:", error);
-      setAdvertisements([]);
-    });
-
-    const unsubscribeCategories = onSnapshot(collection(db, "bharatam_categories"), (snapshot) => {
-      const fetched = snapshot.docs.map(d => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => {
-          const aT = a.createdAt?.seconds ? a.createdAt.seconds * 1000 : new Date(a.createdAt || 0).getTime();
-          const bT = b.createdAt?.seconds ? b.createdAt.seconds * 1000 : new Date(b.createdAt || 0).getTime();
-          return bT - aT;
-        });
-      setCategoriesList(fetched);
-    }, (error) => {
-      console.error("Error fetching categories:", error);
-      setCategoriesList([]);
-    });
-
-    const unsubscribeTags = onSnapshot(collection(db, "bharatam_tags"), (snapshot) => {
-      const fetched = snapshot.docs.map(d => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => {
-          const aT = a.createdAt?.seconds ? a.createdAt.seconds * 1000 : new Date(a.createdAt || 0).getTime();
-          const bT = b.createdAt?.seconds ? b.createdAt.seconds * 1000 : new Date(b.createdAt || 0).getTime();
-          return bT - aT;
-        });
-      setTagsList(fetched);
-    }, (error) => {
-      console.error("Error fetching tags:", error);
-      setTagsList([]);
-    });
-    const unsubscribePurchases = watchPurchases((source, receive) =>
-      onSnapshot(collection(db, source), snapshot => {
-        receive(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+    const unsubscribePurchases = watchPurchases((source, receive) => {
+      const purchases = mapSnapshotRows(fromDocument);
+      return onSnapshot(collection(db, source), snapshot => {
+        const rows = purchases(snapshot);
+        if (source === dbNodes.purchases) setEnrollmentPurchases(rows);
+        receive(rows);
       }, error => {
+        if (source === dbNodes.purchases) setEnrollmentPurchases('error');
         console.warn('Cannot read ' + source, error);
         receive([]);
-      }), setPurchasesList);
+      });
+    }, setPurchasesList);
 
     // Fetch payouts for payout calculation (if you have a payouts collection)
-    const unsubscribePayouts = onSnapshot(collection(db, "payouts"), (snapshot) => {
-      const fetchedPayouts = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      }));
-      setPayoutsList(fetchedPayouts);
+    const unsubscribePayouts = onSnapshot(collection(db, dbNodes.payouts), (snapshot) => {
+      setPayoutsList(payouts(snapshot));
     }, (error) => {
       console.error("Error fetching payouts:", error);
       setPayoutsList([]);
     });
 
     // Fetch bharatam_withdrawal_requests for Withdrawals tab
-    const unsubscribeWithdrawals = onSnapshot(collection(db, 'bharatam_withdrawal_requests'), (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+    const unsubscribeWithdrawals = onSnapshot(collection(db, dbNodes.withdrawals), (snapshot) => {
+      const data = withdrawals(snapshot);
       data.sort((a, b) => {
         const aT = a.createdAt?.seconds ? a.createdAt.seconds : new Date(a.createdAt || 0).getTime() / 1000;
         const bT = b.createdAt?.seconds ? b.createdAt.seconds : new Date(b.createdAt || 0).getTime() / 1000;
@@ -779,26 +653,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       setWithdrawalsList([]);
     });
 
-    // Fetch trainer_wallets for Trainer Wallet tab
-    const unsubscribeTrainerWallets = onSnapshot(collection(db, 'trainer_wallets'), (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      setTrainerWalletsList(data);
-    }, (err) => {
-      console.error('Error fetching trainer_wallets:', err);
-      setTrainerWalletsList([]);
-    });
-
-    // Fetch FAQs
-    const unsubscribeSupportFaqs = onSnapshot(collection(db, "bharatam_faqs"), (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      setSupportFaqs(data);
-    }, (err) => {
-      console.error('Error fetching FAQs:', err);
-      setSupportFaqs([]);
-    });
-
     // Fetch global settings
-    const unsubscribeSettings = onSnapshot(doc(db, 'bharatam_settings', 'global'), (snapshot) => {
+    const unsubscribeSettings = onSnapshot(doc(db, dbNodes.settings, 'global'), (snapshot) => {
       if (snapshot.exists()) {
         const data = snapshot.data();
         if (typeof data.commissionRate === 'number') {
@@ -816,7 +672,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       console.error('Error fetching settings:', err);
     });
 
-    const unsubscribePolicies = onSnapshot(doc(db, 'bharatam_settings', 'policies'), (snapshot) => {
+    const unsubscribePolicies = onSnapshot(doc(db, dbNodes.settings, 'policies'), (snapshot) => {
       if (snapshot.exists()) {
         const data = snapshot.data();
         setPolicies({
@@ -835,247 +691,92 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       console.error('Error fetching policies:', err);
     });
 
-    const unsubscribeReviews = onSnapshot(collection(db, "bharatam_reviews"), (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      data.sort((a, b) => {
-        const aT = a.createdAt?.seconds ? a.createdAt.seconds : new Date(a.createdAt || 0).getTime() / 1000;
-        const bT = b.createdAt?.seconds ? b.createdAt.seconds : new Date(b.createdAt || 0).getTime() / 1000;
-        return bT - aT;
-      });
-      setReviewsList(data);
-    }, (err) => {
-      console.error('Error fetching reviews:', err);
-      setReviewsList([]);
-    });
-
-    const unsubscribeWebinars = onSnapshot(collection(db, "bharatam_webinars"), (snapshot) => {
-      setWebinarsList(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
-    }, (err) => {
-      console.warn('Error fetching webinars:', err);
-    });
-
-    const unsubscribeSubscriptions = onSnapshot(collection(db, "bharatam_subscriptions"), (snapshot) => {
-      setSubscriptionsList(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
-    }, (err) => {
-      console.warn('Error fetching subscriptions:', err);
-    });
-
-    const unsubscribeCareerGuidance = onSnapshot(collection(db, "bharatam_career_guidance"), (snapshot) => {
-      setCareerGuidanceList(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
-    }, (err) => {
-      console.warn('Error fetching career guidance:', err);
-    });
-
-    const unsubscribePartnerCompanies = onSnapshot(collection(db, "bharatam_partner_companies"), (snapshot) => {
-      setCompaniesList(snapshot.docs.map(publicCompany));
-    }, (err) => {
-      console.warn('Error fetching partner companies from Firestore:', err);
-    });
-
-    const unsubscribeJobApplications = onSnapshot(collection(db, "bharatam_job_applications"), (snapshot) => {
-      if (!snapshot.empty) {
-        const firestoreApps = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        const mappedApps = firestoreApps.map(mapJobApplicationToCareerStudent);
-        setCareerStudentsList(prev => {
-          const map = new Map();
-          mappedApps.forEach(item => map.set(item.id, item));
-          prev.forEach(item => {
-            if (!map.has(item.id)) map.set(item.id, item);
-          });
-          return Array.from(map.values());
-        });
-      }
-    }, (err) => {
-      console.warn('Error fetching job applications from Firestore:', err);
-    });
-
-    const unsubscribeAuditLogs = onSnapshot(collection(db, "bharatam_audit_logs"), (snapshot) => {
-      const firestoreLogs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      setAuditLogsList(prev => {
-        const merged = new Map();
-        firestoreLogs.forEach(item => merged.set(item.id, item));
-        prev.forEach(item => {
-          if (!merged.has(item.id)) merged.set(item.id, item);
-        });
-        return Array.from(merged.values()).sort((a, b) => {
-          const aTime = a.createdAt?.seconds ? a.createdAt.seconds * 1000 : new Date(a.createdAt || 0).getTime();
-          const bTime = b.createdAt?.seconds ? b.createdAt.seconds * 1000 : new Date(b.createdAt || 0).getTime();
-          return bTime - aTime;
-        });
-      });
-    }, (err) => {
-      console.warn('Error fetching audit logs:', err);
-    });
-
     return () => {
       updates.close();
       unsubscribeCourses();
       unsubscribeUsers();
       unsubscribeLearners();
-      unsubscribeAds();
-      unsubscribeCategories();
-      unsubscribeTags();
       unsubscribePurchases();
       unsubscribePayouts();
       unsubscribeWithdrawals();
-      unsubscribeTrainerWallets();
-      unsubscribeSupportFaqs();
       unsubscribeSettings();
       unsubscribePolicies();
-      unsubscribeReviews();
-      unsubscribeWebinars();
-      unsubscribeSubscriptions();
-      unsubscribeCareerGuidance();
-      unsubscribePartnerCompanies();
-      unsubscribeJobApplications();
-      unsubscribeAuditLogs();
     };
   }, []);
 
-  const handleCourseStatus = async (courseId, newStatus) => {
-    try {
-      // Optimistic state update for instant UI feedback
-      setCoursesList(prev => prev.map(c => c.id === courseId ? { ...c, status: newStatus } : c));
+  const openApproval = course => {
+    if (reviewingId) return;
+    const { submitted, failed, rejected } = reviewSummary(course);
+    if (!submitted) return;
+    if (failed || rejected) {
+      alert('Reject this submission so the trainer can replace failed or rejected materials and resubmit.');
+      return;
+    }
+    setApproveCourseModal(course);
+    setApproveCommissionInput(course.commission ?? globalCommission);
+    setUseCustomCommission(reviewPrice(course.price) !== 'Free' && course.commission != null);
+  };
 
-      const courseRef = doc(db, "bharatam_courses", courseId);
-      await updateDoc(courseRef, {
-        approvalStatus: newStatus === 'Approved' ? 'approved' : (newStatus === 'Rejected' ? 'rejected' : 'pending'),
-        isApproved: newStatus === 'Approved',
-        approvedAt: newStatus === 'Approved' ? new Date() : null,
-        updatedAt: serverTimestamp()
-      });
-    } catch (err) {
-      console.error("Failed to update course status", err);
-      alert("Failed to update course status");
+  const recordReview = async (course, decision, commission, target) => {
+    if (reviewingId) return;
+    setReviewMessage('');
+    setReviewingId(course.id);
+    try {
+      await saveReview(doc(db, dbNodes.courses, course.id), course, decision, commission, target);
+      const fullCourse = !target && reviewSummary(course).submitted;
+      const label = fullCourse ? 'Course' : target ? 'Material' : 'Pending materials';
+      setReviewMessage(label + ' ' + decision + ' for “' + course.title + '”.');
+      if (fullCourse && decision === 'approved') {
+        setApproveCourseModal(null);
+        setSelectedCourseId(null);
+        setApprovalTab('approved_courses');
+      }
+    } catch (error) {
+      alert(error.message || 'Could not save the review. Please try again.');
+    } finally {
+      setReviewingId(null);
     }
   };
 
-  const handleMediaStatus = async (courseId, mediaId, type, newStatus) => {
-    try {
-      // Optimistic state update for instant UI feedback (update immediately)
-      setCoursesList(prev => prev.map(course => {
-        if (course.id !== courseId) return course;
+  const handleApproveCourseAndAllMedia = async (courseId, approve = true) => {
+    const course = coursesList.find(c => c.id === courseId);
+    if (!course || reviewingId || !needsReview(course)) return;
+    const { submitted, pending } = reviewSummary(course);
+    if (submitted && approve) return openApproval(course);
+    const action = approve ? 'Approve' : 'Reject';
+    const scope = submitted ? 'this course and its materials'
+      : pending + ' pending material' + (pending === 1 ? '' : 's') + ' only';
+    if (!confirm(action + ' ' + scope + ' for “' + course.title + '”?')) return;
+    await recordReview(course, approve ? 'approved' : 'rejected');
+  };
 
-        const mediaKey = type === 'video' ? 'videos' : (type === 'achievement' ? 'achievements' : 'pdfs');
-        const updatedMedia = (course[mediaKey] || []).map(m =>
-          m.id === mediaId ? { ...m, status: newStatus, approvalStatus: newStatus === 'Approved' ? 'approved' : (newStatus === 'Rejected' ? 'rejected' : 'pending') } : m
-        );
-
-        return { ...course, [mediaKey]: updatedMedia };
-      }));
-
-      // Update Firestore
-      const courseRef = doc(db, "bharatam_courses", courseId);
-      const course = coursesList.find(c => c.id === courseId);
-      if (!course) return;
-
-      const mediaArray = type === 'video' ? course.videos : (type === 'achievement' ? course.achievements : course.pdfs);
-      const updatedMedia = mediaArray.map(m =>
-        m.id === mediaId
-          ? {
-            ...m,
-            status: newStatus,
-            approvalStatus: newStatus === 'Approved' ? 'approved' : (newStatus === 'Rejected' ? 'rejected' : 'pending')
-          }
-          : m
-      );
-
-      await updateDoc(courseRef, { updatedAt: serverTimestamp() });
-
-      // Update subcollection document
-      try {
-        const subcol = type === 'video' ? 'videos' : (type === 'achievement' ? 'achievements' : 'pdfs');
-        const mediaDocRef = doc(db, "bharatam_courses", courseId, subcol, mediaId);
-        await updateDoc(mediaDocRef, {
-          approvalStatus: newStatus === 'Approved' ? 'approved' : (newStatus === 'Rejected' ? 'rejected' : 'pending'),
-          approvedAt: newStatus === 'Approved' ? new Date() : null,
-          status: newStatus === 'Approved' ? 'active' : 'pending'
-        });
-      } catch (subErr) {
-        console.warn("Failed to update subcollection document:", subErr);
-      }
-      // If after this change all media for the course are approved, mark the course Approved too
-      try {
-        const localCourse = coursesList.find(c => c.id === courseId);
-        const allVideosApproved = (localCourse?.videos || []).every(m => (m.id === mediaId ? (newStatus === 'Approved') : (m.status === 'Approved')));
-        const allPdfsApproved = (localCourse?.pdfs || []).every(m => (m.id === mediaId ? (newStatus === 'Approved') : (m.status === 'Approved')));
-        const allAchievementsApproved = (localCourse?.achievements || []).every(m => (m.id === mediaId ? (newStatus === 'Approved') : (m.status === 'Approved')));
-        if (allVideosApproved && allPdfsApproved && allAchievementsApproved) {
-          const courseRef = doc(db, "bharatam_courses", courseId);
-          try {
-            await updateDoc(courseRef, {
-              approvalStatus: 'approved',
-              isApproved: true,
-              approvedAt: new Date(),
-              updatedAt: serverTimestamp()
-            });
-            setCoursesList(prev => prev.map(c => c.id === courseId ? { ...c, status: 'Approved', approvalStatus: 'approved' } : c));
-          } catch (e) {
-            console.warn('Failed to set course Approved after media approvals', e);
-          }
-        }
-      } catch (e) {
-        // ignore
-      }
-    } catch (err) {
-      console.error("Failed to update media status", err);
-      alert("Failed to update media status");
+  const handleCourseStatus = (id, status) => {
+    if (status === 'Approved' || status === 'Rejected') {
+      return handleApproveCourseAndAllMedia(id, status === 'Approved');
     }
+  };
+
+  const handleMediaStatus = (courseId, mediaId, type, status) => {
+    if (status !== 'Approved' && status !== 'Rejected') return;
+    const course = coursesList.find(c => c.id === courseId);
+    if (!course || reviewingId || !needsReview(course)) return;
+    const kind = { video: 'videos', pdf: 'pdfs', achievement: 'achievements' }[type];
+    const item = course[kind]?.find(m => m.id === mediaId);
+    if (!item || materialStatus(item) !== 'Pending') return;
+    const { submitted, pending, failed, rejected } = reviewSummary(course);
+    const approve = status === 'Approved';
+    // The final file used to publish the course without confirming its commission.
+    if (approve && submitted && pending === 1 && !failed && !rejected) return openApproval(course);
+    if (!approve && !confirm('Reject this material for “' + course.title + '”?')) return;
+    return recordReview(course, approve ? 'approved' : 'rejected', undefined, { kind, id: mediaId });
   };
 
   const handleRemoveMedia = async (courseId, mediaId, type) => {
     try {
-      const course = coursesList.find(c => c.id === courseId);
-      if (!course) {
-        // If parent course missing, just remove subcollection doc
-        await deleteDoc(doc(db, "bharatam_courses", courseId, type === 'video' ? 'videos' : 'pdfs', mediaId));
-        return;
-      }
-
-      const mediaArray = type === 'video' ? (course.videos || []) : (course.pdfs || []);
-      const updatedArray = mediaArray.filter(m => m.id !== mediaId);
-
-      const courseRef = doc(db, "bharatam_courses", courseId);
-      await updateDoc(courseRef, { updatedAt: serverTimestamp() });
-
-      try {
-        await deleteDoc(doc(db, "bharatam_courses", courseId, type === 'video' ? 'videos' : 'pdfs', mediaId));
-      } catch (subErr) {
-        console.warn('Failed to delete subcollection doc:', subErr);
-      }
+      await removeCourseFile(doc(db, dbNodes.courses, courseId), type, mediaId);
     } catch (err) {
       console.error('Failed to remove media:', err);
       alert('Failed to remove media: ' + (err.message || err));
-    }
-  };
-
-  // No expansion — render all courses and their media inline in a table for easier scanning
-
-  // Approve / reject course and all its media in one action
-  const handleApproveCourseAndAllMedia = async (courseId, approve = true) => {
-    try {
-      const proceed = confirm(`Are you sure you want to ${approve ? 'approve' : 'reject'} this course and ALL its media?`);
-      if (!proceed) return;
-      const course = coursesList.find(c => c.id === courseId);
-      await saveReview(doc(db, 'bharatam_courses', courseId), course, approve ? 'approved' : 'rejected');
-      // If we approved, switch to approved courses tab so UI reflects change
-      if (approve) setApprovalTab('approved_courses');
-    } catch (err) {
-      console.error('Failed to approve/reject course and media', err);
-      alert('Failed to update course and media: ' + (err.message || err));
-    }
-  };
-
-  const handleConfirmCourseApproval = async (courseId, commissionVal) => {
-    try {
-      await saveReview(doc(db, 'bharatam_courses', courseId), approveCourseModal, 'approved', commissionVal);
-
-      setApprovalTab('approved_courses');
-      setApproveCourseModal(null);
-      alert("Course approved successfully!");
-    } catch (err) {
-      console.error('Failed to approve course', err);
-      alert('Failed to approve course: ' + (err.message || err));
     }
   };
 
@@ -1086,7 +787,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
         alert("Please enter a valid percentage between 0 and 100.");
         return;
       }
-      const settingsRef = doc(db, 'bharatam_settings', 'global');
+      const settingsRef = doc(db, dbNodes.settings, 'global');
       await setDoc(settingsRef, {
         commissionRate: parsed,
         updatedAt: new Date()
@@ -1106,7 +807,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
         alert("Please enter a promotion message when enabled.");
         return;
       }
-      const settingsRef = doc(db, 'bharatam_settings', 'global');
+      const settingsRef = doc(db, dbNodes.settings, 'global');
       await setDoc(settingsRef, {
         promoEnabled: promoForm.enabled,
         promoMessage: promoForm.message.trim(),
@@ -1177,7 +878,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
       // ── Trainer Profile & Financial Overview in Key-Value format (Columns A & B) ──
       csvContent += "=== TRAINER OVERVIEW ===,\n";
-      csvContent += `Trainer Name,${formatText(trainer.fullName || 'Unknown')}\n`;
+      const nameCell = formatText(trainer.fullName);
+      csvContent += `Trainer Name,"${nameCell.replace(/"/g, '""')}"\n`;
       csvContent += `Email Address,${formatText(trainer.email || trainer.emailAddress || '—')}\n`;
       csvContent += `Contact Number,${formatPhone(trainer.phoneNumber || trainer.studentContact)}\n`;
       csvContent += `Joined Date,${formatText(helperFormatDate(trainer.createdAt))}\n`;
@@ -1312,10 +1014,11 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
         return;
       }
 
+      const reportName = trainer.fullName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       printWindow.document.write(`
         <html>
           <head>
-            <title>Bhartam - Trainer History Report (${trainer.fullName || 'Trainer'})</title>
+            <title>Bhartam - Trainer History Report (${reportName})</title>
             <style>
               body {
                 font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -1475,7 +1178,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
             <div class="profile-grid">
               <div class="profile-item">
                 <span>Trainer Name</span>
-                <p>${trainer.fullName || 'Unknown'}</p>
+                <p>${reportName}</p>
               </div>
               <div class="profile-item">
                 <span>Email Address</span>
@@ -1718,34 +1421,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
   // ── Audit Log & System Settings Handlers ──────────────────────────────
   const logAdminAction = async (category, action, target, details = '') => {
-    const entry = {
-      id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      category,
-      action,
-      target,
-      details,
-      actor: user?.fullName || user?.name || 'Super Admin',
-      actorEmail: user?.email || 'bhartam123@gmail.com',
-      createdAt: new Date().toISOString(),
-    };
-    setAuditLogsList(prev => {
-      const next = [entry, ...prev].slice(0, 200);
-      try {
-        localStorage.setItem('bharatam_audit_logs', JSON.stringify(next));
-      } catch (e) {
-        console.warn('Failed to persist local audit logs:', e);
-      }
-      return next;
-    });
     try {
-      await addDoc(collection(db, 'bharatam_audit_logs'), {
-        category: entry.category,
-        action: entry.action,
-        target: entry.target,
-        details: entry.details,
-        actor: entry.actor,
-        actorEmail: entry.actorEmail,
-        createdAt: entry.createdAt,
+      await addDoc(collection(db, dbNodes.audit), {
+        category, action, target, details,
+        actor: user?.fullName || user?.name || 'Super Admin',
+        actorEmail: user?.email || '',
+        createdAt: new Date().toISOString()
       });
     } catch (err) {
       console.warn('Firestore audit log write skipped:', err?.message);
@@ -1758,7 +1439,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     const previousRole = targetUser.role || 'student';
     try {
       setUsersList(prev => prev.map(u => u.id === targetUser.id ? { ...u, role: newRole } : u));
-      await updateDoc(doc(db, 'bharatam_users', targetUser.id), {
+      await updateDoc(doc(db, dbNodes.users, targetUser.id), {
         role: newRole,
         updatedAt: new Date(),
       });
@@ -1896,7 +1577,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleDeleteQuery = async (queryId) => {
     if (!confirm('Are you sure you want to delete this support query?')) return;
     try {
-      await deleteDoc(doc(db, 'bharatam_support_queries', queryId));
+      await deleteDoc(doc(db, dbNodes.tickets, queryId));
       if (selectedQueryId === queryId) {
         setSelectedQueryId(null);
       }
@@ -1910,7 +1591,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleAddFaq = async () => {
     if (!newFaqForm.question.trim() || !newFaqForm.answer.trim()) return;
     try {
-      await addDoc(collection(db, 'bharatam_faqs'), {
+      await addDoc(collection(db, dbNodes.faqs), {
         question: newFaqForm.question.trim(),
         answer: newFaqForm.answer.trim(),
         category: newFaqForm.category || 'general',
@@ -1928,7 +1609,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleDeleteFaq = async (faqId) => {
     if (!confirm('Delete this FAQ?')) return;
     try {
-      await deleteDoc(doc(db, 'bharatam_faqs', faqId));
+      await deleteDoc(doc(db, dbNodes.faqs, faqId));
     } catch (err) {
       console.error('Failed to delete FAQ:', err);
       alert('Failed to delete FAQ: ' + err.message);
@@ -1953,7 +1634,14 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     setActiveTab('transactions');
     document.querySelector('main')?.scrollTo({ top: 0 });
   };
-  const approvedCourses = coursesList.filter(c => c.status === 'Approved');
+  const { pendingCourses, approvedCourses } = useMemo(() => {
+    const pendingCourses = [], approvedCourses = [];
+    for (const course of coursesList) {
+      if (needsReview(course)) pendingCourses.push(course);
+      else if (course.status === 'Approved') approvedCourses.push(course);
+    }
+    return { pendingCourses, approvedCourses };
+  }, [coursesList]);
 
   // Dynamic filtering - items that are pending (not approved)
   let pendingMedia = [];
@@ -2730,15 +2418,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       ])).values()
     );
 
-    const getCoursePrice = (course) => (
-      course.price === 'Free' ? 'Free' : (course.price ? course.price : '-')
-    );
     const getCourseCategory = (course) => course.subject || course.category || 'General';
     const getTrainerName = (course) => course.trainerName || course.trainer || 'Unknown';
-    const getCourseMaterials = (course) => [
-      ...(course.videos || []).map(item => ({ ...item, materialType: 'Video' })),
-      ...(course.pdfs || []).map(item => ({ ...item, materialType: 'PDF' }))
-    ];
 
     const sortedCourses = [...uniqueCourses].sort((a, b) => {
       const categoryCompare = getCourseCategory(a).localeCompare(getCourseCategory(b));
@@ -2755,24 +2436,28 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
     return (
       <div className="w-full overflow-hidden bg-white rounded-xl border border-slate-200 shadow-sm">
-        <div className="w-full overflow-hidden">
-          <table className="w-full table-fixed">
+        <div className="w-full overflow-x-auto">
+          <table className="w-full min-w-[980px] table-fixed">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-100">
                 <th className="w-[6%] text-left text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-5 py-3.5">Sr No</th>
                 <th className="w-[13%] text-left text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-4 py-3.5">Trainer</th>
                 <th className="w-[17%] text-left text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-4 py-3.5">Course</th>
-                <th className="w-[18%] text-left text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-4 py-3.5">Category</th>
-                <th className="w-[7%] text-left text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-4 py-3.5">Price</th>
+                <th className="w-[16%] text-left text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-4 py-3.5">Category</th>
+                <th className="w-[10%] text-left text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-4 py-3.5">Price</th>
                 <th className="w-[12%] text-left text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-4 py-3.5">Status</th>
                 <th className="w-[6%] text-center text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-4 py-3.5">View</th>
-                <th className="w-[21%] text-right text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-5 py-3.5">Actions</th>
+                <th className="w-[20%] text-right text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-5 py-3.5">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-50">
               {paginatedCourses.map((course, index) => {
                 const courseKey = course.id || `${getTrainerName(course)}-${course.title}`;
-                const materials = getCourseMaterials(course);
+                const review = reviewSummary(course);
+                const viewMaterials = () => {
+                  setSelectedCourseId(course.id);
+                  setMaterialFilter('all');
+                };
                 const category = getCourseCategory(course);
 
                 return (
@@ -2782,24 +2467,21 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       <td className="px-3 lg:px-4 py-4 text-sm font-semibold text-gray-700 break-words">{getTrainerName(course)}</td>
                       <td className="px-3 lg:px-4 py-4">
                         <button
-                          onClick={() => {
-                            setSelectedCourseId(course.id);
-                            setMaterialFilter('all');
-                          }}
+                          onClick={viewMaterials}
                           className="text-sm font-black text-gray-900 hover:text-orange-600 text-left break-words"
                         >
                           {course.title}
                         </button>
-                        <p className="mt-1 text-[11px] font-semibold text-gray-400">{materials.length} material{materials.length === 1 ? '' : 's'}</p>
+                        <p className="mt-1 text-[11px] font-semibold text-gray-400">{review.total} material{review.total === 1 ? '' : 's'}</p>
                       </td>
                       <td className="px-3 lg:px-4 py-4">
                         <span className="inline-flex max-w-full px-2.5 py-1 rounded-md bg-orange-50 text-orange-600 text-[11px] font-black break-words whitespace-normal">{category}</span>
                       </td>
-                      <td className="px-3 lg:px-4 py-4 text-sm font-bold text-gray-800 break-words">{getCoursePrice(course)}</td>
+                      <td className="px-3 lg:px-4 py-4 text-sm font-bold text-gray-800 whitespace-nowrap tabular-nums">{reviewPrice(course.price)}</td>
                       <td className="px-3 lg:px-4 py-4">
                         <span className={`inline-flex items-center gap-1.5 text-[10px] lg:text-[11px] font-bold px-2 py-1 rounded-full whitespace-normal ${isApprovedStatus(course.status) ? 'bg-emerald-50 text-emerald-600' : (course.status === 'Rejected' ? 'bg-red-50 text-red-500' : 'bg-amber-50 text-amber-600')}`}>
                           <span className={`w-2 h-2 rounded-full ${isApprovedStatus(course.status) ? 'bg-emerald-500' : (course.status === 'Rejected' ? 'bg-red-500' : 'bg-amber-500')}`}></span>
-                          {formatStatus(course.status)}
+                          {review.submitted ? 'Pending' : review.status}
                         </span>
                       </td>
                       {/* Eye icon — view course materials */}
@@ -2807,28 +2489,36 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         <button
                           type="button"
                           title={`View materials for ${course.title}`}
-                          onClick={() => {
-                            setSelectedCourseId(course.id);
-                            setMaterialFilter('all');
-                          }}
+                          onClick={viewMaterials}
                           className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-500 hover:text-blue-700 transition-all active:scale-95 shadow-sm"
                         >
                           <Eye className="w-4 h-4" />
                         </button>
                       </td>
                       <td className="px-3 lg:px-5 py-4">
-                        <div className="flex justify-end gap-2 flex-wrap">
-                          <button
-                            onClick={() => {
-                              setApproveCourseModal(course);
-                              setApproveCommissionInput(course.commission !== undefined && course.commission !== null ? course.commission : globalCommission);
-                              setUseCustomCommission(course.commission !== undefined && course.commission !== null);
-                            }}
-                            className="px-3 lg:px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-black shadow-sm"
-                          >
-                            Approve
-                          </button>
-                          <button onClick={() => handleApproveCourseAndAllMedia(course.id, false)} className="px-3 lg:px-3.5 py-2 bg-white border border-red-200 text-red-500 hover:bg-red-50 rounded-lg text-xs font-black">Reject</button>
+                        <div className="flex items-center justify-end gap-2 flex-wrap text-xs font-bold">
+                          {reviewingId === course.id ? (
+                            <span role="status" className="text-slate-500">Saving…</span>
+                          ) : review.submitted ? (
+                            <>
+                              <button type="button" disabled={!!reviewingId} onClick={() => openApproval(course)}
+                                className="px-3 lg:px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-black shadow-sm disabled:opacity-50">
+                                Approve
+                              </button>
+                              <button type="button" disabled={!!reviewingId} onClick={() => handleApproveCourseAndAllMedia(course.id, false)}
+                                className="px-3 lg:px-3.5 py-2 bg-white border border-red-200 text-red-500 hover:bg-red-50 rounded-lg text-xs font-black disabled:opacity-50">
+                                Reject
+                              </button>
+                            </>
+                          ) : review.updates ? (
+                            <button type="button" onClick={viewMaterials} className="px-3 py-2 rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100 font-black">
+                              Review files ({review.pending})
+                            </button>
+                          ) : review.status === 'Approved' ? (
+                            <span className="inline-flex items-center gap-1 text-emerald-700"><CheckCircle2 className="w-4 h-4" /> Reviewed</span>
+                          ) : (
+                            <span className="text-slate-500 text-right">{review.status === 'Rejected' ? 'Awaiting resubmission' : 'Awaiting submission'}</span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -2871,7 +2561,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   };
 
   const renderCourseMaterialsPage = (course) => {
-    if (!course) return null;
+    if (!course) return <button onClick={() => setSelectedCourseId(null)}>Course unavailable. Back to courses</button>;
+    const review = reviewSummary(course);
 
     const videos = (course.videos || []).map(item => ({ ...item, materialType: 'video' }));
     const pdfs = (course.pdfs || []).map(item => ({ ...item, materialType: 'pdf' }));
@@ -2882,7 +2573,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       : allMaterials.filter(item => item.materialType === materialFilter);
 
     const courseCategory = course.subject || course.category || 'General';
-    const coursePrice = course.price === 'Free' ? 'Free' : (course.price ? course.price : '-');
+    const coursePrice = reviewPrice(course.price);
 
     return (
       <div className="space-y-5">
@@ -2911,6 +2602,15 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                 <span className="px-2.5 py-1 rounded-lg bg-orange-50 text-orange-600">{courseCategory}</span>
                 <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-600">{coursePrice}</span>
               </div>
+              {review.updates && (
+                <div className="flex flex-wrap gap-2 items-center mt-3 text-xs font-bold">
+                  <span className="text-slate-600">{review.pending} pending · Published files stay live</span>
+                  <button disabled={!!reviewingId} onClick={() => handleApproveCourseAndAllMedia(course.id)}
+                    className="bg-emerald-600 text-white rounded-lg px-3 py-2 disabled:opacity-50">Approve pending</button>
+                  <button disabled={!!reviewingId} onClick={() => handleApproveCourseAndAllMedia(course.id, false)}
+                    className="border border-red-200 text-red-500 rounded-lg px-3 py-2 disabled:opacity-50">Reject pending</button>
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:min-w-[360px]">
               {[
@@ -2981,6 +2681,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredMaterials.map(material => {
+                    const state = materialStatus(material);
+                    const canReview = (review.submitted || review.updates) && state === 'Pending' && material.id;
                     const isPdf = material.materialType === 'pdf';
                     const isAchievement = material.materialType === 'achievement';
                     const title = material.title || material.fileName || 'Untitled';
@@ -3003,9 +2705,9 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           {formatDate(material.addedAt || material.createdAt) || '-'}
                         </td>
                         <td className="px-3 lg:px-4 py-4">
-                          <span className={`inline-flex items-center gap-1.5 text-[10px] lg:text-[11px] font-bold px-2 py-1 rounded-full whitespace-normal ${isApprovedStatus(material.status) ? 'bg-emerald-50 text-emerald-600' : (material.status === 'Rejected' ? 'bg-red-50 text-red-500' : 'bg-amber-50 text-amber-600')}`}>
-                            <span className={`w-2 h-2 rounded-full ${isApprovedStatus(material.status) ? 'bg-emerald-500' : (material.status === 'Rejected' ? 'bg-red-500' : 'bg-amber-500')}`}></span>
-                            {formatStatus(material.status)}
+                          <span className={`inline-flex items-center gap-1.5 text-[10px] lg:text-[11px] font-bold px-2 py-1 rounded-full whitespace-normal ${isApprovedStatus(state) ? 'bg-emerald-50 text-emerald-600' : (state === 'Rejected' ? 'bg-red-50 text-red-500' : 'bg-amber-50 text-amber-600')}`}>
+                            <span className={`w-2 h-2 rounded-full ${isApprovedStatus(state) ? 'bg-emerald-500' : (state === 'Rejected' ? 'bg-red-500' : 'bg-amber-500')}`}></span>
+                            {formatStatus(state)}
                           </span>
                         </td>
                         <td className="px-3 lg:px-5 py-4">
@@ -3019,20 +2721,20 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 Open
                               </button>
                             )}
-                            {!isApprovedStatus(material.status) && (
+                            {canReview && (
                               <button
-                                type="button"
+                                type="button" disabled={!!reviewingId}
                                 onClick={() => handleMediaStatus(course.id, material.id, material.materialType, 'Approved')}
-                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black disabled:opacity-50"
                               >
                                 Approve
                               </button>
                             )}
-                            {!isApprovedStatus(material.status) && material.status !== 'Rejected' && (
+                            {canReview && (
                               <button
-                                type="button"
+                                type="button" disabled={!!reviewingId}
                                 onClick={() => handleMediaStatus(course.id, material.id, material.materialType, 'Rejected')}
-                                className="px-3 py-1.5 rounded-lg bg-white border border-red-200 text-red-500 hover:bg-red-50 text-xs font-black"
+                                className="px-3 py-1.5 rounded-lg bg-white border border-red-200 text-red-500 hover:bg-red-50 text-xs font-black disabled:opacity-50"
                               >
                                 Reject
                               </button>
@@ -3075,20 +2777,24 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
   const { chartData, maxChartValue } = getDynamicChartData();
 
-  const handleThumbnailUpload = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setNewCourseForm({ ...newCourseForm, thumbnail: reader.result, thumbnailFile: file });
-      };
-      reader.readAsDataURL(file);
+  const handleThumbnailUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || preparingThumbnail || publishingCourse) return;
+    e.target.value = '';
+    setPreparingThumbnail(true);
+    try {
+      const thumbnail = await prepareCreationImage(file, 720);
+      setNewCourseForm(prev => ({ ...prev, thumbnail, thumbnailFile: file }));
+    } catch {
+      alert('Could not read that thumbnail. Choose a valid JPG, PNG or WebP image.');
+    } finally {
+      setPreparingThumbnail(false);
     }
   };
 
   const handleBlockUser = async (userId, currentStatus) => {
     try {
-      const userRef = doc(db, "bharatam_users", userId);
+      const userRef = doc(db, dbNodes.users, userId);
       await updateDoc(userRef, { isBlocked: !currentStatus });
       const targetUser = usersList.find(u => u.id === userId) || learnersList.find(u => u.id === userId);
       await logAdminAction(
@@ -3103,45 +2809,26 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     }
   };
 
-  const getCategoryEmoji = (cat) => {
-    const mapping = {
-      'Vedic Math': '🔢',
-      'Maths': '🔢',
-      'Science': '🧪',
-      'History': '🏛️',
-      'English': '📚',
-      'Computer Science': '💻',
-      'Physics': '🌌',
-      'Chemistry': '🧪',
-      'Biology': '🧬',
-      'Yoga': '🧘'
-    };
-    return mapping[cat] || '📚';
-  };
-
   const handleAdminCreateCourse = async () => {
-    if (!newCourseForm.title || !newCourseForm.category) {
+    if (publishingCourse || preparingThumbnail) return;
+    if (!newCourseForm.title.trim() || !newCourseForm.category.trim()) {
       alert("Title and Category are required!");
       return;
     }
-
+    const priceVal = newCourseForm.isFree ? 0 : Number(newCourseForm.price || 0);
+    if (!Number.isFinite(priceVal) || priceVal < 0) {
+      alert('Enter a valid non-negative course price.');
+      return;
+    }
+    setPublishingCourse(true);
     try {
-      let thumbnailUrl = '';
-      if (newCourseForm.thumbnailFile) {
-        // Upload the thumbnail image to Bunny.net
-        const { cdnUrl } = await uploadToBunny(newCourseForm.thumbnailFile, 'bharatm_library/thumbnails');
-        thumbnailUrl = cdnUrl;
-      } else {
-        thumbnailUrl = newCourseForm.thumbnail || '';
-      }
-
-      const categoryEmoji = getCategoryEmoji(newCourseForm.category);
-      const priceVal = Number(newCourseForm.price || 0);
+      const thumbnailUrl = await courseThumbnail(newCourseForm, uploadToBunny);
 
       const newCourseData = {
+        mediaKinds: [],
         approvalStatus: 'approved',
         approvedAt: serverTimestamp(),
-        category: newCourseForm.category,
+        category: newCourseForm.category.trim(),
         contentApprovalStatus: 'approved',
         courseName: newCourseForm.title.trim(),
         createdAt: serverTimestamp(),
@@ -3151,20 +2838,24 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
         lifetimePrice: priceVal,
         limitedTimeDays: 30,
         limitedTimePrice: priceVal,
-        oneTimePrice: newCourseForm.isFree ? 0 : priceVal,
+        oneTimePrice: priceVal,
         thumbnailUrl: thumbnailUrl,
         trainerId: user?.uid || 'admin',
         trainerName: user?.fullName || 'Super Admin',
         updatedAt: serverTimestamp()
       };
 
-      await addDoc(collection(db, "bharatam_courses"), newCourseData);
-      alert("Course published successfully!");
+      await addDoc(collection(db, dbNodes.courses), newCourseData);
+      alert(thumbnailUrl.startsWith('data:image/')
+        ? 'Course published. The compressed thumbnail was saved with the course because image storage denied the upload.'
+        : 'Course published successfully!');
       setIsCreateCourseOpen(false);
       setNewCourseForm({ title: '', description: '', category: '', price: '', isFree: false, thumbnail: null, thumbnailFile: null });
     } catch (err) {
       console.error(err);
       alert("Failed to publish course: " + err.message);
+    } finally {
+      setPublishingCourse(false);
     }
   };
 
@@ -3177,7 +2868,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
     try {
       const now = new Date();
-      await addDoc(collection(db, "bharatam_categories"), {
+      await addDoc(collection(db, dbNodes.categories), {
         name,
         normalizedName: name.trim().toLowerCase(),
         isActive: true,
@@ -3193,7 +2884,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
   const handleToggleCategoryActive = async (categoryId, currentIsActive) => {
     try {
-      await updateDoc(doc(db, "bharatam_categories", categoryId), {
+      await updateDoc(doc(db, dbNodes.categories, categoryId), {
         isActive: !currentIsActive,
         updatedAt: new Date(),
       });
@@ -3206,7 +2897,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleDeleteCategory = async (categoryId) => {
     if (!confirm("Delete this category? This cannot be undone.")) return;
     try {
-      await deleteDoc(doc(db, "bharatam_categories", categoryId));
+      await deleteDoc(doc(db, dbNodes.categories, categoryId));
     } catch (err) {
       console.error("Failed to delete category:", err);
       alert("Failed to delete category: " + err.message);
@@ -3221,7 +2912,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     }
     try {
       const now = new Date();
-      await addDoc(collection(db, "bharatam_tags"), {
+      await addDoc(collection(db, dbNodes.tags), {
         name,
         createdAt: now,
       });
@@ -3235,7 +2926,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleDeleteTag = async (tagId) => {
     if (!confirm("Delete this tag? This cannot be undone.")) return;
     try {
-      await deleteDoc(doc(db, "bharatam_tags", tagId));
+      await deleteDoc(doc(db, dbNodes.tags, tagId));
     } catch (err) {
       console.error("Failed to delete tag:", err);
       alert("Failed to delete tag: " + err.message);
@@ -3245,7 +2936,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleSavePolicies = async () => {
     setIsSavingPolicies(true);
     try {
-      await setDoc(doc(db, 'bharatam_settings', 'policies'), {
+      await setDoc(doc(db, dbNodes.settings, 'policies'), {
         ...policiesInput,
         updatedAt: new Date(),
       }, { merge: true });
@@ -3327,7 +3018,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       }
 
       if (replaceAdId) {
-        await updateDoc(doc(db, "advertisements", replaceAdId), {
+        await updateDoc(doc(db, dbNodes.advertisements, replaceAdId), {
           imageUrl: finalImageUrl,
           updatedAt: new Date().toISOString()
         });
@@ -3339,7 +3030,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
         setAdvertisements(prev => prev.map(ad => ad.id === replaceAdId ? { ...ad, imageUrl: finalImageUrl } : ad));
         alert("Banner image updated successfully!");
       } else {
-        await addDoc(collection(db, "advertisements"), {
+        await addDoc(collection(db, dbNodes.advertisements), {
           title: file.name ? file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ') : 'Advertisement Banner',
           imageUrl: finalImageUrl,
           linkUrl: '',
@@ -3366,7 +3057,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     }
 
     try {
-      await addDoc(collection(db, "advertisements"), {
+      await addDoc(collection(db, dbNodes.advertisements), {
         title: newAdForm.title.trim(),
         imageUrl: newAdForm.imageUrl.trim(),
         linkUrl: newAdForm.linkUrl.trim(),
@@ -3386,7 +3077,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     if (!confirm("Delete this advertisement?")) return;
 
     try {
-      await deleteDoc(doc(db, "advertisements", adId));
+      await deleteDoc(doc(db, dbNodes.advertisements, adId));
     } catch (err) {
       console.error(err);
       alert("Failed to delete advertisement: " + err.message);
@@ -3429,7 +3120,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       createdAt: new Date().toISOString()
     };
     try {
-      const docRef = await addDoc(collection(db, "bharatam_webinars"), item);
+      const docRef = await addDoc(collection(db, dbNodes.webinars), item);
       setWebinarsList(prev => [{ id: docRef.id, ...item }, ...prev.filter(w => w.id !== docRef.id)]);
       alert(isQuickPublish ? "Webinar Quick-Published successfully!" : "Webinar published successfully!");
     } catch (err) {
@@ -3504,7 +3195,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       createdAt: new Date().toISOString()
     };
     try {
-      const docRef = await addDoc(collection(db, "bharatam_webinars"), item);
+      const docRef = await addDoc(collection(db, dbNodes.webinars), item);
       setWebinarsList(prev => [{ id: docRef.id, ...item }, ...prev.filter(w => w.id !== docRef.id)]);
       alert("Webinar saved as draft successfully!");
     } catch (err) {
@@ -3620,7 +3311,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleToggleWebinarStatus = async (id, currentStatus) => {
     const nextStatus = currentStatus === 'LIVE' ? 'ENDED' : (currentStatus === 'ENDED' ? 'UPCOMING' : 'LIVE');
     try {
-      await updateDoc(doc(db, "bharatam_webinars", id), { status: nextStatus });
+      await updateDoc(doc(db, dbNodes.webinars, id), { status: nextStatus });
     } catch (err) {
       console.warn("Firestore update status failed:", err);
     }
@@ -3631,7 +3322,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleDeleteWebinar = async (id) => {
     if (!confirm("Are you sure you want to delete this webinar?")) return;
     try {
-      await deleteDoc(doc(db, "bharatam_webinars", id));
+      await deleteDoc(doc(db, dbNodes.webinars, id));
     } catch (err) {
       console.warn("Firestore delete failed:", err);
     }
@@ -3672,7 +3363,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     };
     if (editingPlanId) {
       try {
-        await updateDoc(doc(db, "bharatam_subscriptions", editingPlanId), plan);
+        await updateDoc(doc(db, dbNodes.subscriptions, editingPlanId), plan);
       } catch (err) {
         console.warn("Firestore update failed:", err);
       }
@@ -3681,7 +3372,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       setEditingPlanId(null);
     } else {
       try {
-        const docRef = await addDoc(collection(db, "bharatam_subscriptions"), plan);
+        const docRef = await addDoc(collection(db, dbNodes.subscriptions), plan);
         setSubscriptionsList(prev => [{ id: docRef.id, ...plan }, ...prev.filter(s => s.id !== docRef.id)]);
         alert("Subscription plan created successfully!");
       } catch (err) {
@@ -3733,7 +3424,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       ribbonTag: plan.ribbonTag || ''
     };
     try {
-      const docRef = await addDoc(collection(db, "bharatam_subscriptions"), {
+      const docRef = await addDoc(collection(db, dbNodes.subscriptions), {
         ...duplicatedPlan,
         createdAt: serverTimestamp()
       });
@@ -3749,7 +3440,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleTogglePlanStatus = async (id, currentStatus) => {
     const nextStatus = currentStatus === 'Active' ? 'Inactive' : 'Active';
     try {
-      await updateDoc(doc(db, "bharatam_subscriptions", id), { status: nextStatus });
+      await updateDoc(doc(db, dbNodes.subscriptions, id), { status: nextStatus });
     } catch (err) {
       console.warn("Firestore status update failed:", err);
     }
@@ -3824,7 +3515,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleDeleteSubscription = async (id) => {
     if (!confirm("Are you sure you want to delete this subscription plan?")) return;
     try {
-      await deleteDoc(doc(db, "bharatam_subscriptions", id));
+      await deleteDoc(doc(db, dbNodes.subscriptions, id));
     } catch (err) {
       console.warn("Firestore delete failed:", err);
     }
@@ -3847,7 +3538,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       createdAt: new Date().toISOString()
     };
     try {
-      const docRef = await addDoc(collection(db, "bharatam_career_guidance"), item);
+      const docRef = await addDoc(collection(db, dbNodes.guidance), item);
       setCareerGuidanceList(prev => [{ id: docRef.id, ...item }, ...prev.filter(g => g.id !== docRef.id)]);
       alert("Career guidance resource added successfully!");
     } catch (err) {
@@ -3862,80 +3553,36 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleDeleteGuidance = async (id) => {
     if (!confirm("Are you sure you want to delete this guidance item?")) return;
     try {
-      await deleteDoc(doc(db, "bharatam_career_guidance", id));
+      await deleteDoc(doc(db, dbNodes.guidance, id));
     } catch (err) {
       console.warn("Firestore delete failed:", err);
     }
     setCareerGuidanceList(prev => prev.filter(g => g.id !== id));
   };
 
-  // Sync job application status changes to storage and Firestore
-  const syncJobApplicationStatus = async (studentId, newStatus) => {
+
+  const handleVerifyCareerResume = async student => {
     try {
-      const raw = localStorage.getItem('bharatam_job_applications');
-      if (raw) {
-        const stored = JSON.parse(raw);
-        const updated = stored.map(a => a.id === studentId ? { ...a, status: newStatus } : a);
-        localStorage.setItem('bharatam_job_applications', JSON.stringify(updated));
-      }
-    } catch (e) {
-      console.warn("Could not update local job application status:", e);
+      await readResume(student.resume, AbortSignal.timeout(30000));
+    } catch (error) {
+      alert('Verification stopped. ' + error.message);
+      return;
     }
-    if (db) {
-      try {
-        await updateDoc(doc(db, "bharatam_job_applications", studentId), {
-          status: newStatus,
-          updatedAt: serverTimestamp()
-        });
-      } catch (err) {
-        // Document may not exist in Firestore for mock items
-      }
+    try {
+      const ref = doc(db, dbNodes.careerApplications, student.id);
+      const saved = await runTransaction(db, async tx => {
+        const current = await tx.get(ref);
+        if (current.data()?.currentResumeUrl !== student.resume.fileUrl) return false;
+        tx.update(ref, { status: 'VERIFIED', adminFeedback: '', updatedAt: serverTimestamp() });
+        return true;
+      });
+      alert(saved ? 'Student resume marked as Verified!' : 'The resume changed. Open the latest file before verifying.');
+    } catch {
+      alert('Could not save this review. Check your connection and application permissions.');
     }
   };
 
-  // Student Career Details Handlers
-  const handleVerifyCareerResume = (studentId) => {
-    setCareerStudentsList(prev => prev.map(s => {
-      if (s.id === studentId) {
-        return {
-          ...s,
-          verified: true,
-          status: 'Verified',
-          resume: { ...s.resume, status: 'Verified' }
-        };
-      }
-      return s;
-    }));
-    syncJobApplicationStatus(studentId, 'Verified');
-    alert("Student resume marked as Verified!");
-  };
-
-  const handleRequestCareerModification = (studentId) => {
-    const reason = prompt("Enter instructions for resume modification:", "Please update your professional summary and project details.");
-    if (!reason) return;
-    const newUpdate = {
-      id: `up-${Date.now()}`,
-      date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
-      author: user?.fullName || 'Bharatam Admin',
-      note: `Requested Modification: ${reason}`
-    };
-    setCareerStudentsList(prev => prev.map(s => {
-      if (s.id === studentId) {
-        return {
-          ...s,
-          verified: false,
-          status: 'Needs Modification',
-          resume: { ...s.resume, status: 'Needs Modification' },
-          notepadUpdates: [newUpdate, ...(s.notepadUpdates || [])]
-        };
-      }
-      return s;
-    }));
-    syncJobApplicationStatus(studentId, 'Needs Modification');
-    alert("Modification request recorded!");
-  };
-
-  const handleSaveCareerNotepadUpdate = (studentId) => {
+  const handleSaveCareerNotepadUpdate = () => {
     if (!careerNotepadInput.trim()) {
       alert("Please enter a note before saving.");
       return;
@@ -3946,44 +3593,33 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       author: user?.fullName || 'Bharatam Admin',
       note: careerNotepadInput.trim()
     };
-    setCareerStudentsList(prev => prev.map(s => {
-      if (s.id === studentId) {
-        return {
-          ...s,
-          notepadUpdates: [newUpdate, ...(s.notepadUpdates || [])]
-        };
-      }
-      return s;
+    setCareerSessionNotes(prev => ({
+      ...prev, [currentNoteKey]: [newUpdate, ...(prev[currentNoteKey] || [])]
     }));
     setCareerNotepadInput('');
-    alert("Career update saved to digital notepad!");
   };
 
-  const handleSendCareerEmailSubmit = (e) => {
-    e?.preventDefault();
-    if (!selectedCareerStudentId) return;
-    const student = careerStudentsList.find(s => s.id === selectedCareerStudentId);
-    if (!student) return;
+  const openCareerStudent = (event, id) => {
+    event.stopPropagation();
+    setCareerNotepadInput('');
+    setCareerEmailForm(defaultCareerEmail);
+    setSelectedCareerStudentId(id);
+    event.currentTarget.closest('main')?.scrollTo({ top: 0 });
+  };
 
-    const newEmail = {
-      id: `em-${Date.now()}`,
-      date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
-      status: 'SENT',
-      subject: careerEmailForm.subject || 'Career Guidance & Placement Opportunity',
-      body: careerEmailForm.body || ''
-    };
-
-    setCareerStudentsList(prev => prev.map(s => {
-      if (s.id === selectedCareerStudentId) {
-        return {
-          ...s,
-          emailHistory: [newEmail, ...(s.emailHistory || [])]
-        };
-      }
-      return s;
-    }));
-    setIsSendCareerEmailOpen(false);
-    alert(`Email successfully recorded and sent to ${student.email}!`);
+  const handleSendCareerEmailSubmit = event => {
+    event.preventDefault();
+    const recipient = careerStudentsList.find(s => s.id === selectedCareerStudentId)?.email;
+    if (!recipient || !/^[^\s@,;:?&#%]+@[^\s@,;:?&#%]+\.[^\s@,;:?&#%]+$/.test(recipient)) {
+      alert('Check the student email address before composing a draft.');
+      return;
+    }
+    const subject = careerEmailForm.subject.trim();
+    const body = careerEmailForm.body.trim();
+    if (!subject || !body) return;
+    // Only the mail client can confirm delivery. Never record a draft as sent.
+    window.location.href = 'mailto:' + encodeURIComponent(recipient).replace('%40', '@') +
+      '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
   };
 
   // ── Company / Recruiter Management Handlers ──
@@ -4003,23 +3639,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       website: company.website || '',
       location: company.location || '',
       description: company.description || '',
-      tagline: company.tagline || 'Innovating Tomorrow, Together...',
-      industry: company.industry || 'Banking',
-      phone: company.phone || '',
-      contactPerson: company.contactPerson || '',
-      targetCourse: company.targetCourse || 'banking course',
-      jobPositions: company.jobPositions || '',
-      requiredSkills: company.requiredSkills || '',
-      salaryPackage: company.salaryPackage || '',
-      jobType: company.jobType || 'Full Time',
-      experienceRequired: company.experienceRequired || 'Fresher / Experienced',
-      eligibility: company.eligibility || 'BCA, BCS, B.Sc, BE, B.Tech',
-      minPercentage: company.minPercentage || '60%',
-      lastDateToApply: company.lastDateToApply || '',
-      responsibilities: company.responsibilities || 'Develop, test, and deploy robust and maintainable frontend and backend code.\nCollaborate with product designers and engineering teams in fast-paced sprints.\nTroubleshoot and resolve software issues, optimizing for performance and scalability.\nParticipate actively in architectural reviews, system design, and quality assurance.',
-      benefits: company.benefits || 'Competitive Salary\nHealth Insurance\nLearning & Growth Opportunities\nFlexible Work Culture',
-      customFields: Array.isArray(company.customFields) ? company.customFields : [],
-      status: company.status || 'Active'
+      tagline: company.tagline || ''
     });
     setIsAddCompanyOpen(true);
   };
@@ -4045,45 +3665,19 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     }));
   };
 
-  const handleLogoUpload = (e) => {
+  const handleLogoUpload = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-
-    // Auto-compress any logo image using canvas so it is lightweight (<30KB) and never crashes storage
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const canvas = document.createElement('canvas');
-          const maxDim = 320;
-          let width = img.width;
-          let height = img.height;
-          if (width > height) {
-            if (width > maxDim) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            }
-          } else {
-            if (height > maxDim) {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.85);
-          setCompanyFormData(prev => ({ ...prev, logoUrl: compressedDataUrl }));
-        } catch {
-          // Fallback to raw result if canvas fails
-          setCompanyFormData(prev => ({ ...prev, logoUrl: event.target.result }));
-        }
-      };
-      img.src = event.target.result;
-    };
-    reader.readAsDataURL(file);
+    if (!file || savingCompany || preparingLogo) return;
+    e.target.value = '';
+    setPreparingLogo(true);
+    try {
+      const logoUrl = await prepareCreationImage(file, 320);
+      setCompanyFormData(prev => ({ ...prev, logoUrl }));
+    } catch {
+      alert('Could not read that logo. Choose a valid JPG, PNG or WebP image.');
+    } finally {
+      setPreparingLogo(false);
+    }
   };
 
   const handleResetCompanyForm = () => {
@@ -4093,14 +3687,22 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
   const handleSaveCompanySubmit = async (e) => {
     e.preventDefault();
-    if (savingCompany) return;
+    if (savingCompany || preparingLogo) return;
     if (editingCompanyId && !editingPartner) {
       alert('Company details changed. Reopen the company and try again.');
       return;
     }
     setSavingCompany(true);
     try {
-      await savePartner(auth, db, companyFormData, editingPartner);
+      const fields = new FormData(e.currentTarget);
+      const form = {
+        ...companyFormData,
+        name: fields.get('companyName'),
+        email: fields.get('companyEmail'),
+        password: fields.get('companyPassword') || ''
+      };
+      await savePartner(auth, db, form, editingPartner);
+      setSearchQuery('');
       setCareerSubTab('companies');
       setCompanyFilterIndustry('All');
       setCompanyFormData(initialCompanyFormData);
@@ -4110,10 +3712,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     } catch (error) {
       const message = {
         'auth/email-already-in-use': 'This email already has a Firebase account. Contact the administrator to verify the account link.',
-        'auth/weak-password': 'Choose a stronger password.',
-        'permission-denied': 'Company changes were denied. Check the project access rules.'
+        'auth/invalid-email': 'Enter a valid company email address.',
+        'auth/weak-password': 'Choose a stronger company password.',
+        'auth/password-does-not-meet-requirements': 'Use Generate to create a stronger password.',
+        'auth/network-request-failed': 'Could not reach Firebase. Check your connection and try again.',
+        'auth/too-many-requests': 'Too many account requests. Please wait before trying again.',
+        'auth/operation-not-allowed': 'Email and password sign-up is disabled in Firebase Authentication.',
+        'permission-denied': 'Company changes were denied. Check the project access rules.',
+        'unavailable': 'The company service is unavailable. Check your connection and try again.',
+        'company/validation': error.message
       }[error.code];
-      alert(message || 'Could not save this company. Check the login details and connection.');
+      alert(message || 'Could not save this company (' + (error.code || 'unknown error') + '). Your details are still in the form.');
     } finally {
       setSavingCompany(false);
     }
@@ -4122,7 +3731,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const handleDeleteCompany = async (companyId, companyName) => {
     if (window.confirm(`Are you sure you want to remove "${companyName}" from hiring partners?`)) {
       try {
-        await deleteDoc(doc(db, "bharatam_partner_companies", companyId));
+        await deleteDoc(doc(db, dbNodes.companies, companyId));
       } catch (err) {
         alert('Could not remove this company. Check your connection and permissions.');
         return;
@@ -4209,27 +3818,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
         }
       }
 
-      const courseRef = doc(db, "bharatam_courses", newMediaForm.courseId);
+      const courseRef = doc(db, dbNodes.courses, newMediaForm.courseId);
       const course = coursesList.find(c => c.id === newMediaForm.courseId);
       if (!course) return;
 
-      const subcolRef = collection(db, "bharatam_courses", newMediaForm.courseId, newMediaForm.type === 'video' ? 'videos' : 'pdfs');
-      const newDocRef = doc(subcolRef);
-      const generatedId = newDocRef.id;
-      const arrayKey = newMediaForm.type === 'video' ? 'videos' : 'pdfs';
-      const nextOrder = getNextMediaOrder(course[arrayKey] || []);
-
-      const newMediaItem = {
-        id: generatedId,
-        title: newMediaForm.title,
-        url: finalUrl,
-        duration: newMediaForm.duration || '',
-        price: newMediaForm.price || '',
-        moduleId: newMediaForm.moduleId || '',
-        order: nextOrder,
-        status: 'Approved',
-        createdAt: new Date().toISOString()
-      };
+      const upload = courseUpload(courseRef, course, newMediaForm.type);
+      const nextOrder = getNextMediaOrder(course[newMediaForm.type === 'video' ? 'videos' : 'pdfs'] || []);
 
       const firestoreMediaDoc = {
         approvalStatus: 'approved',
@@ -4249,19 +3843,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
         status: 'active'
       };
 
-      await setDoc(newDocRef, firestoreMediaDoc);
-
-      if (newMediaForm.type === 'pdf') {
-        try {
-          const subcolRefPdf = collection(db, "bharatam_courses", newMediaForm.courseId, "pdf");
-          const newDocRefPdf = doc(subcolRefPdf, generatedId);
-          await setDoc(newDocRefPdf, firestoreMediaDoc);
-        } catch (subErr) {
-          console.warn("Failed to write to pdf subcol:", subErr);
-        }
-      }
-
-      await updateDoc(courseRef, { updatedAt: serverTimestamp() });
+      upload.add(firestoreMediaDoc);
+      await upload.commit();
 
       alert("Content published successfully!");
       setIsUploadMediaOpen(false);
@@ -4424,11 +4007,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
             </div>
           )}
 
-          <header className="bg-white/90 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 lg:px-8 py-4 sticky top-0 z-30">
+          <header className={`bg-white/90 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 lg:px-8 py-4 top-0 z-30 ${careerOpen && careerSubTab === 'students' ? 'relative lg:sticky' : 'sticky'}`}>
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
               <div className="min-w-0">
                 <h2 className="text-xl sm:text-2xl font-black text-slate-950 capitalize flex items-center gap-2">
                   {activeTab === 'overview' && <LayoutDashboard className="w-6 h-6 text-orange-500" />}
+                  {activeTab === 'student_enrollments' && <Users className="w-6 h-6 text-orange-500" />}
                   {activeTab === 'approvals' && <CheckSquare className="w-6 h-6 text-orange-500" />}
                   {activeTab === 'people' && <Users className="w-6 h-6 text-orange-500" />}
                   {activeTab === 'webinars' && <Video className="w-6 h-6 text-orange-500" />}
@@ -4528,7 +4112,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                     const totalStudents = learnersList.length;
                     const activeCourses = coursesList.filter(c => c.status === 'Approved').length;
                     const totalRevenue = purchasesList.reduce((sum, purchase) => sum + getPurchaseAmount(purchase), 0);
-                    const totalEnrollments = enrollmentTotal(coursesList, purchasesList);
+                    const totalEnrollments = enrollmentLoading || enrollmentError ? '—' : enrollmentRows.length;
 
                     const getBezierPath = (pts) => {
                       if (pts.length < 2) return '';
@@ -4569,7 +4153,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       { id: 'earnings', title: 'Total Earnings', value: `₹${totalRevenue.toLocaleString()}`, icon: '💰', spark: weeklySeries(purchasesList, getPurchaseAmount), color: '#10b981', iconBg: 'bg-emerald-50 border-emerald-100 text-emerald-600', ringColor: 'border-emerald-400 shadow-emerald-100 ring-emerald-200 hover:border-emerald-200' },
                       { id: 'students', title: 'Total Students', value: totalStudents, icon: '👥', spark: weeklySeries(learnersList), color: '#6366f1', iconBg: 'bg-indigo-50 border-indigo-100 text-indigo-600', ringColor: 'border-indigo-400 shadow-indigo-100 ring-indigo-200 hover:border-indigo-200' },
                       { id: 'courses', title: 'Active Courses', value: activeCourses, icon: '📚', spark: weeklySeries(coursesList.filter(c => c.status === 'Approved')), color: '#f59e0b', iconBg: 'bg-amber-50 border-amber-100 text-amber-600', ringColor: 'border-amber-400 shadow-amber-100 ring-amber-200 hover:border-amber-200' },
-                      { id: 'enrollments', title: 'Total Enrollments', value: totalEnrollments, icon: '📊', spark: weeklySeries(purchasesList), color: '#8b5cf6', iconBg: 'bg-violet-50 border-violet-100 text-violet-600', ringColor: 'border-violet-400 shadow-violet-100 ring-violet-200 hover:border-violet-200' },
+                      { id: 'enrollments', title: 'Total Enrollments', value: totalEnrollments, icon: '📊', spark: weeklySeries(enrollmentRows), color: '#8b5cf6', iconBg: 'bg-violet-50 border-violet-100 text-violet-600', ringColor: 'border-violet-400 shadow-violet-100 ring-violet-200 hover:border-violet-200' },
                     ];
                     return (
                       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -4580,7 +4164,11 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               key={i}
                               onClick={() => {
                                 if (c.id === 'courses') openCourses('approved_courses');
-                                else if (c.id === 'enrollments') openCourses('all');
+                                else if (c.id === 'enrollments') {
+                                  setSearchQuery('');
+                                  setActiveTab('student_enrollments');
+                                  document.querySelector('main')?.scrollTo({ top: 0 });
+                                }
                                 else setActiveOverviewCard(prev => prev === c.id ? null : c.id);
                               }}
                               className={`bg-white rounded-2xl border shadow-sm p-5 flex items-center cursor-pointer transition-all select-none
@@ -4942,6 +4530,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                 </motion.div>
               )}
 
+              {activeTab === 'student_enrollments' && (
+                <StudentEnrollments key="student_enrollments" rows={enrollmentRows} search={searchQuery}
+                  loading={enrollmentLoading} error={enrollmentError}
+                  back={() => { setSearchQuery(''); setActiveTab('overview'); }} />
+              )}
+
               {activeTab === 'approvals' && (
                 <motion.div
                   key="approvals"
@@ -4953,20 +4547,21 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   <div className="bg-white p-3 sm:p-4 rounded-xl border border-slate-200 shadow-sm">
                     <div className="flex flex-wrap gap-2">
                       <button
-                        onClick={() => setApprovalTab('all')}
+                        onClick={() => openCourses('all')}
                         className={`px-3.5 py-2 rounded-lg font-bold text-sm transition-colors flex items-center gap-2 ${approvalTab === 'all' ? 'bg-orange-500 text-white shadow-sm' : 'bg-slate-50 text-slate-500 hover:bg-orange-50 hover:text-orange-500'}`}>
-                        <Users className="w-4 h-4" /> All
+                        <Users className="w-4 h-4" /> All ({coursesList.length})
                       </button>
                       <button
-                        onClick={() => setApprovalTab('pending')}
+                        onClick={() => openCourses('pending')}
                         className={`px-3.5 py-2 rounded-lg font-bold text-sm transition-colors flex items-center gap-2 ${approvalTab === 'pending' ? 'bg-orange-500 text-white shadow-sm' : 'bg-slate-50 text-slate-500 hover:bg-orange-50 hover:text-orange-500'}`}>
-                        <Clock className="w-4 h-4" /> Pending
+                        <Clock className="w-4 h-4" /> Pending ({pendingCourses.length})
                       </button>
                       <button
-                        onClick={() => setApprovalTab('approved_courses')}
+                        onClick={() => openCourses('approved_courses')}
                         className={`px-3.5 py-2 rounded-lg font-bold text-sm transition-colors flex items-center gap-2 ${approvalTab === 'approved_courses' ? 'bg-emerald-500 text-white shadow-sm' : 'bg-slate-50 text-slate-500 hover:bg-emerald-50 hover:text-emerald-500'}`}>
-                        <CheckCircle className="w-4 h-4" /> Approved Courses
+                        <CheckCircle className="w-4 h-4" /> Approved Courses ({approvedCourses.length})
                       </button>
+                      {reviewMessage && <span role="status" className="self-center text-sm font-semibold text-slate-700 break-words">{reviewMessage}</span>}
                     </div>
                   </div>
 
@@ -4992,10 +4587,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             <Clock className="w-5 h-5 text-orange-500" />
                             <h4 className="text-lg font-black text-gray-900">Pending Review</h4>
                           </div>
-                          {(() => {
-                            const pendingList = coursesList.filter(needsReview);
-                            return renderTableGroupedCourseApprovalList(pendingList, 'No pending courses require review.');
-                          })()}
+                          {renderTableGroupedCourseApprovalList(pendingCourses, 'No pending courses require review.')}
                         </div>
                       )}
 
@@ -5005,10 +4597,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             <CheckCircle className="w-5 h-5 text-emerald-500" />
                             <h4 className="text-lg font-black text-gray-900">Officially Approved Courses</h4>
                           </div>
-                          {(() => {
-                            const approvedList = coursesList.filter(c => c.status === 'Approved' && !needsReview(c));
-                            return renderTableGroupedCourseApprovalList(approvedList, 'No approved courses yet.');
-                          })()}
+                          {renderTableGroupedCourseApprovalList(approvedCourses, 'No approved courses yet.')}
                         </div>
                       )}
                     </div>
@@ -5507,7 +5096,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 onClick={async () => {
                                   if (window.confirm("Are you sure you want to delete this review from the database?")) {
                                     try {
-                                      await deleteDoc(doc(db, 'bharatam_reviews', rev.id));
+                                      await deleteDoc(doc(db, dbNodes.reviews, rev.id));
                                     } catch (err) {
                                       console.error("Failed to delete review", err);
                                       alert("Failed to delete review");
@@ -6829,15 +6418,18 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   reserved.set(w.trainerId, (reserved.get(w.trainerId) || 0) + Number(w.amount || 0));
                 });
 
+                const walletName = (...names) =>
+                  names.find(value => typeof value === 'string' && value.trim())?.trim() || 'Unknown';
                 const rows = trainers.length > 0 ? trainers.map(trainer => {
                   const wallet = walletMap[trainer.id] || {};
                   const totalEarnings = Number(wallet.totalEarnings || earningsMap[trainer.id] || 0);
                   const withdrawn = Number(wallet.withdrawn || 0);
                   const available = Math.max(0, totalEarnings - withdrawn - (reserved.get(trainer.id) || 0));
                   const pending = pendingMap[trainer.id] || 0;
-                  return { trainer, totalEarnings, withdrawn, available, pending };
+                  const fullName = walletName(trainer.fullName, trainer.name);
+                  return { trainer: { ...trainer, fullName }, totalEarnings, withdrawn, available, pending };
                 }) : trainerWalletsList.map(w => ({
-                  trainer: { id: w.id, fullName: w.trainerName || w.name || 'Unknown', email: w.email || '' },
+                  trainer: { id: w.id, fullName: walletName(w.trainerName, w.name), email: w.email || '' },
                   totalEarnings: Number(w.totalEarnings || 0),
                   withdrawn: Number(w.withdrawn || 0),
                   available: Math.max(0, Number(w.totalEarnings || 0) - Number(w.withdrawn || 0) - (reserved.get(w.id) || 0)),
@@ -8397,12 +7989,14 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   exit={{ opacity: 0, y: -10 }}
                   className="space-y-6 pb-16"
                 >
-                  {/* ── View A: Student Career Details (Matches Mobile Screenshot Exactly) ── */}
+                  {/* ── View A: Student Career Details ── */}
                   {selectedCareerStudentId ? (() => {
-                    const student = careerStudentsList.find(s => s.id === selectedCareerStudentId) || careerStudentsList[0];
-                    if (!student) return null;
+                    const student = careerStudentsList.find(s => s.id === selectedCareerStudentId);
+                    if (careerLoad === 'loading') return <p>Loading application…</p>;
+                    if (!student) return <button onClick={() => setSelectedCareerStudentId(null)}>Application unavailable. Back to applications</button>;
+                    const notes = [...(careerSessionNotes[currentNoteKey] || []), ...student.notepadUpdates];
                     return (
-                      <div className="max-w-3xl mx-auto space-y-5 animate-fadeIn">
+                      <div className="@container max-w-6xl mx-auto space-y-4 [overflow-wrap:anywhere] animate-fadeIn">
                         {/* Minimal Back Navigation */}
                         <div className="flex items-center justify-between">
                           <button
@@ -8414,14 +8008,14 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           </button>
                         </div>
 
-                        {/* 1. Learner Profile Card (Screenshot 1) */}
-                        <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 space-y-5">
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-4">
-                              <div className="w-14 h-14 rounded-full bg-orange-100 text-orange-600 font-black text-2xl flex items-center justify-center shrink-0 shadow-inner">
+                        {/* Application overview */}
+                        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 @2xl:p-5 space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex min-w-0 items-center gap-3">
+                              <div className="w-12 h-12 rounded-full bg-orange-100 text-orange-600 font-black text-2xl flex items-center justify-center shrink-0 shadow-inner">
                                 {student.initial || student.studentName.charAt(0)}
                               </div>
-                              <div>
+                              <div className="min-w-0">
                                 <div className="flex items-center gap-2.5 flex-wrap">
                                   <h3 className="text-xl font-black text-slate-900 tracking-tight">{student.studentName}</h3>
                                   <span className={`px-3 py-0.5 rounded-full text-xs font-black ${
@@ -8439,41 +8033,48 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 </p>
                               </div>
                             </div>
+                          {/* Submitted Date */}
+                            <div className="flex items-center gap-3 text-slate-500 py-1">
+                              <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
+                              <span className="text-xs font-bold text-slate-500">Submitted On: {student.submittedOn}</span>
+                            </div>
                           </div>
 
-                          {/* Contact & Meta rows */}
-                          <div className="space-y-3 pt-2 border-t border-slate-100">
-                            {/* Email with Send Arrow */}
-                            <div className="flex items-center justify-between py-1">
-                              <div className="flex items-center gap-3 text-slate-700">
-                                <Mail className="w-4 h-4 text-orange-500 shrink-0" />
-                                <span className="text-sm font-bold text-orange-600 underline underline-offset-2">
-                                  {student.email}
-                                </span>
+                          <div className="grid gap-4 border-t border-slate-100 pt-4 @2xl:grid-cols-2">
+                            <div className="min-w-0 space-y-1">
+                              <h4 className="text-xs font-bold text-slate-500">Contact details</h4>
+                              {/* Email with Send Arrow */}
+                              <div className="flex items-center gap-1 min-w-0">
+                                <div className="flex items-center gap-2 min-w-0 text-slate-700">
+                                  <Mail className="w-4 h-4 text-orange-500 shrink-0" />
+                                  <span className="text-sm font-semibold text-orange-600">
+                                    {student.email}
+                                  </span>
+                                </div>
+                                <button
+                                  onClick={() => setIsSendCareerEmailOpen(true)}
+                                  className="p-1.5 text-orange-500 hover:text-orange-600 hover:bg-orange-50 rounded-xl transition-all cursor-pointer"
+                                  title="Compose email"
+                                >
+                                  <Send className="w-4 h-4 stroke-[2.5]" />
+                                </button>
                               </div>
-                              <button
-                                onClick={() => setIsSendCareerEmailOpen(true)}
-                                className="p-1.5 text-orange-500 hover:text-orange-600 hover:bg-orange-50 rounded-xl transition-all cursor-pointer"
-                                title="Compose email"
-                              >
-                                <Send className="w-4 h-4 stroke-[2.5]" />
-                              </button>
-                            </div>
 
-                            {/* Phone */}
-                            <div className="flex items-center gap-3 text-slate-700 py-1">
-                              <Phone className="w-4 h-4 text-slate-400 shrink-0" />
-                              <span className="text-sm font-bold text-slate-700">{student.phone}</span>
-                            </div>
+                              {/* Phone */}
+                              <div className="flex items-center gap-2 text-slate-700">
+                                <Phone className="w-4 h-4 text-slate-400 shrink-0" />
+                                <span className="text-sm font-bold text-slate-700">{student.phone}</span>
+                              </div>
 
-                            {/* Completed Course / Applied Opportunity */}
-                            <div className="py-1">
-                              <div className="flex items-center gap-3 text-slate-900">
-                                <GraduationCap className="w-4 h-4 text-slate-400 shrink-0" />
-                                <span className="text-sm font-black text-slate-900">
-                                  {student.appliedCompany ? 'Applied Opportunity:' : 'Completed Course:'}{' '}
-                                  <span className="text-orange-600">{student.completedCourse?.title}</span>
-                                </span>
+                            </div>
+                            <div className="min-w-0 space-y-2 @2xl:border-l @2xl:border-slate-100 @2xl:pl-5">
+                              <h4 className="text-xs font-bold text-slate-500">{student.appliedCompany ? 'Applied opportunity' : 'Completed course'}</h4>
+                              <div className="flex items-start gap-2">
+                                <GraduationCap className="mt-0.5 h-4 w-4 shrink-0 text-orange-600" />
+                                <div>
+                                  <h5 className="text-sm font-bold text-slate-900">{student.completedCourse?.title}</h5>
+                                  <p className="mt-1 text-xs text-slate-400">Course ID: <span className="font-mono">{student.completedCourse?.id}</span></p>
+                                </div>
                               </div>
                               {student.appliedCompany && (
                                 <p className="text-xs text-slate-500 font-bold pl-7 mt-0.5">
@@ -8485,190 +8086,139 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                   Qualification: <span className="text-slate-800">{student.qualification} {student.percentage ? `(${student.percentage}%)` : ''}</span> • Experience: <span className="text-slate-800">{student.experience || 'Fresher'}</span>
                                 </p>
                               )}
-                              {!student.appliedCompany && (
-                                <p className="text-xs text-slate-400 font-medium pl-7 mt-0.5">
-                                  Course ID: <span className="font-mono">{student.completedCourse?.id}</span>
-                                </p>
-                              )}
-                            </div>
-
-                            {/* Submitted Date */}
-                            <div className="flex items-center gap-3 text-slate-500 py-1">
-                              <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
-                              <span className="text-xs font-bold text-slate-500">Submitted On: {student.submittedOn}</span>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* 2. Completed Course Information (Screenshot 1) */}
-                        <div className="space-y-3">
-                          <h4 className="text-lg font-black text-slate-900 tracking-tight">Completed Course Information</h4>
-                          <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 space-y-4">
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="flex items-center gap-3">
-                                <div className="w-10 h-10 rounded-2xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center font-bold shrink-0">
-                                  <GraduationCap className="w-5 h-5 text-orange-600" />
-                                </div>
-                                <div>
-                                  <h5 className="text-lg font-black text-slate-900">{student.completedCourse?.title}</h5>
-                                  <p className="text-xs text-slate-400 font-medium">Course ID: {student.completedCourse?.id}</p>
-                                </div>
-                              </div>
-                              <span className="px-3 py-1 rounded-full text-xs font-black bg-emerald-50 text-emerald-600 border border-emerald-100">
-                                COMPLETED
-                              </span>
-                            </div>
-
-                            <div className="flex items-start gap-4 p-4 rounded-2xl bg-slate-50/70 border border-slate-100">
-                              <div className="w-16 h-16 rounded-xl bg-orange-100 flex items-center justify-center text-orange-600 text-3xl shrink-0 shadow-inner">
-                                📚
-                              </div>
-                              <div className="space-y-1">
-                                <p className="text-xs font-bold text-orange-600">
-                                  Category: <span className="text-slate-700">{student.completedCourse?.category}</span>
-                                </p>
-                                <p className="text-xs font-bold text-slate-600">
-                                  Trainer: <span className="text-slate-900">{student.completedCourse?.trainer}</span>
-                                </p>
-                                <p className="text-xs font-bold text-slate-600">
-                                  Duration: <span className="text-slate-900">{student.completedCourse?.duration}</span>
-                                </p>
-                              </div>
-                            </div>
-
-                            {student.completedCourse?.description && (
-                              <p className="text-xs text-slate-600 font-medium leading-relaxed bg-white p-3.5 rounded-xl border border-slate-100">
-                                {student.completedCourse.description}
-                              </p>
+                            {student.courseLabels.length > 0 && (
+                              <ul className="mt-3 text-sm text-slate-600">
+                                {student.courseLabels.map(label => <li key={label}>{label}</li>)}
+                              </ul>
                             )}
-                          </div>
-                        </div>
-
-                        {/* 3. Uploaded Resume & Verification (Screenshot 1 & 2) */}
-                        <div className="space-y-3">
-                          <h4 className="text-lg font-black text-slate-900 tracking-tight">Uploaded Resume & Verification</h4>
-                          <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 space-y-4">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-slate-50/80 border border-slate-100">
-                              <div className="flex items-center gap-3">
-                                <div className="w-10 h-10 rounded-xl bg-red-100 text-red-600 flex items-center justify-center font-black text-xs shrink-0">
-                                  PDF
-                                </div>
-                                <div>
-                                  <h5 className="text-sm font-black text-slate-900 truncate max-w-[220px]">
-                                    {student.resume?.fileName || 'AMITGUPTA.pdf'}
-                                  </h5>
-                                  <p className="text-xs text-slate-500 font-medium">
-                                    Status: <span className={student.resume?.status === 'Verified' ? 'text-emerald-600 font-black' : 'text-amber-600 font-black'}>
-                                      {student.resume?.status || 'Verified'}
-                                    </span>
-                                  </p>
-                                </div>
-                              </div>
-                              <button
-                                onClick={() => alert(`Opening ${student.resume?.fileName || 'Resume'} for preview...`)}
-                                className="flex items-center justify-center gap-2 px-5 py-2.5 rounded-full border-2 border-orange-500 text-orange-600 hover:bg-orange-50 font-black text-xs transition-colors cursor-pointer"
-                              >
-                                <Download className="w-4 h-4 text-orange-500" />
-                                <span>View Resume</span>
-                              </button>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                              <button
-                                onClick={() => handleVerifyCareerResume(student.id)}
-                                className="flex items-center justify-center gap-2 py-3.5 px-6 bg-[#22c55e] hover:bg-green-600 active:scale-98 text-white rounded-2xl font-black text-sm shadow-md shadow-green-500/20 transition-all cursor-pointer"
-                              >
-                                <CheckCircle className="w-5 h-5 stroke-[2.5]" />
-                                <span>Verify Resume</span>
-                              </button>
-                              <button
-                                onClick={() => handleRequestCareerModification(student.id)}
-                                className="flex items-center justify-center gap-2 py-3.5 px-6 border-2 border-red-500 hover:bg-red-50 active:scale-98 text-red-600 rounded-2xl font-black text-sm transition-all cursor-pointer"
-                              >
-                                <Pencil className="w-4 h-4 text-red-500 stroke-[2.5]" />
-                                <span>Request Modification</span>
-                              </button>
                             </div>
                           </div>
                         </div>
 
-                        {/* 4. Career Guidance Updates (Digital Notepad) (Screenshot 2 & 3) */}
-                        <div className="space-y-3">
-                          <h4 className="text-lg font-black text-slate-900 tracking-tight">Career Guidance Updates (Digital Notepad)</h4>
-                          <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 space-y-4">
-                            <div className="bg-slate-50/80 rounded-2xl p-4 border border-slate-200/90 focus-within:bg-white focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-100 transition-all">
-                              <textarea
-                                rows={4}
-                                value={careerNotepadInput}
-                                onChange={e => setCareerNotepadInput(e.target.value)}
-                                placeholder="Type career update for this student (e.g. Interview scheduled with ABC Technologies for 25 September ..."
-                                className="w-full bg-transparent text-sm font-medium text-slate-800 placeholder-slate-400 outline-none resize-none leading-relaxed"
-                              />
-                            </div>
-
-                            <div className="flex justify-end">
-                              <button
-                                onClick={() => handleSaveCareerNotepadUpdate(student.id)}
-                                className="flex items-center gap-2 px-6 py-3.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 active:scale-98 text-white rounded-2xl font-black text-sm shadow-lg shadow-orange-500/25 transition-all cursor-pointer"
-                              >
-                                <Save className="w-4 h-4" />
-                                <span>Save Update</span>
-                              </button>
-                            </div>
-
-                            {/* Saved Career Updates Sub-section */}
-                            <div className="pt-3 border-t border-slate-100 space-y-3">
-                              <h5 className="text-sm font-black text-slate-900">Saved Career Updates</h5>
-                              {(!student.notepadUpdates || student.notepadUpdates.length === 0) ? (
-                                <p className="text-xs text-slate-400 font-medium italic">No updates recorded yet.</p>
-                              ) : (
-                                <div className="space-y-2.5">
-                                  {student.notepadUpdates.map(u => (
-                                    <div key={u.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
-                                      <div className="flex items-center justify-between text-xs font-bold">
-                                        <span className="text-orange-600 font-black">{u.date}</span>
-                                        <span className="text-slate-400">{u.author}</span>
-                                      </div>
-                                      <p className="text-xs font-bold text-slate-800 pt-0.5">{u.note}</p>
+                        <div className="grid gap-5 @4xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+                          <div className="contents">
+                            {/* Resume review */}
+                            <div className="min-w-0 flex flex-col gap-3">
+                              <h4 className="text-base font-bold text-slate-900 tracking-tight">Resume verification</h4>
+                              <div className="flex flex-1 flex-col justify-between gap-4 bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 @2xl:p-5">
+                                <div className="flex flex-wrap items-center justify-between gap-3 p-3 [&>button]:shrink-0 rounded-2xl bg-slate-50/80 border border-slate-100">
+                                  <div className="flex min-w-0 flex-1 basis-48 items-center gap-3">
+                                    <div className="w-10 h-10 rounded-xl bg-red-100 text-red-600 flex items-center justify-center font-black text-xs shrink-0">
+                                      <FileText className="w-5 h-5" />
                                     </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* 5. Email History (Screenshot 3) */}
-                        <div className="space-y-3">
-                          <div className="flex items-center justify-between">
-                            <h4 className="text-lg font-black text-slate-900 tracking-tight">Email History</h4>
-                            <button
-                              onClick={() => setIsSendCareerEmailOpen(true)}
-                              className="text-xs font-black text-orange-600 hover:text-orange-700 flex items-center gap-1 cursor-pointer"
-                            >
-                              <Mail className="w-3.5 h-3.5" />
-                              <span>+ Compose Email</span>
-                            </button>
-                          </div>
-                          <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 space-y-3">
-                            {(!student.emailHistory || student.emailHistory.length === 0) ? (
-                              <p className="text-xs text-slate-400 font-medium italic">No emails sent yet.</p>
-                            ) : (
-                              student.emailHistory.map(em => (
-                                <div key={em.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-2">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-xs font-black text-slate-500">{em.date}</span>
-                                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-600 border border-emerald-100">
-                                      {em.status || 'Status: SENT'}
-                                    </span>
+                                    <div>
+                                      <h5 className="text-sm font-black text-slate-900 [overflow-wrap:anywhere]">
+                                      {student.resume.fileName}
+                                      </h5>
+                                      <p className="text-xs text-slate-500 font-medium">
+                                        Review status: <span className={student.resume?.status === 'Verified' ? 'text-emerald-600 font-black' : 'text-amber-600 font-black'}>
+                                          {student.resume?.status || 'Verified'}
+                                        </span>
+                                      </p>
+                                    </div>
                                   </div>
-                                  <h6 className="text-sm font-black text-slate-900">{em.subject}</h6>
-                                  <p className="text-xs text-slate-600 font-medium line-clamp-2 leading-relaxed">
-                                    {em.body}
-                                  </p>
+                                  <ResumeViewer key={student.id + student.resume.fileUrl} resume={student.resume} />
+                                  </div>
+                                  {student.feedback && <p className="mt-3 whitespace-pre-wrap text-sm text-slate-600">Admin feedback: {student.feedback}</p>}
+
+                                <div className="grid grid-cols-1 @md:grid-cols-2 gap-2 [&>button]:px-2 [&>button]:py-2.5 [&>button]:rounded-xl [&>button]:font-bold [&>button]:text-xs [&>button:disabled]:cursor-default">
+                                  <button
+                                    disabled={!student.resume.fileUrl || student.status === 'Verified'}
+                                    onClick={() => handleVerifyCareerResume(student)}
+                                    className="flex items-center justify-center gap-2 py-3.5 px-6 bg-[#22c55e] hover:bg-green-600 active:scale-98 text-white rounded-2xl font-black text-sm shadow-md shadow-green-500/20 transition-all cursor-pointer"
+                                  >
+                                    <CheckCircle className="w-5 h-5 stroke-[2.5]" />
+                                    <span>{student.status === 'Verified' ? 'Already Verified' : 'Verify Resume'}</span>
+                                  </button>
+                                  <ResumeChangeRequest key={student.id} student={student} />
                                 </div>
-                              ))
-                            )}
+                              </div>
+                            </div>
+
+                            {/* Career updates */}
+                            <div className="min-w-0 space-y-3 @4xl:row-start-2">
+                              <h4 className="text-base font-bold text-slate-900 tracking-tight">Career updates</h4>
+                              <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 @2xl:p-5 space-y-4">
+                                <div className="bg-slate-50/80 rounded-2xl p-4 border border-slate-200/90 focus-within:bg-white focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-100 transition-all">
+                                  <textarea
+                                    rows={3}
+                                    aria-label="Career update"
+                                    value={careerNotepadInput}
+                                    onChange={e => setCareerNotepadInput(e.target.value)}
+                                    placeholder="Add an interview date, feedback or next steps…"
+                                    className="w-full bg-transparent text-sm font-medium text-slate-800 placeholder-slate-400 outline-none resize-none leading-relaxed"
+                                  />
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <p className="text-xs text-slate-500">New notes stay here until you reload or sign out.</p>
+                                  <button disabled={!careerNotepadInput.trim()}
+                                    onClick={() => handleSaveCareerNotepadUpdate()}
+                                    className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 active:scale-98 text-white rounded-xl font-bold text-sm shadow-sm shadow-orange-500/25 transition-all cursor-pointer"
+                                  >
+                                    <Save className="w-4 h-4" />
+                                    <span>Save Update</span>
+                                  </button>
+                                </div>
+
+                                {/* Saved Career Updates Sub-section */}
+                                <div className="pt-3 border-t border-slate-100 space-y-3">
+                                  <h5 className="text-sm font-black text-slate-900">Saved Career Updates</h5>
+                                  {notes.length === 0 ? (
+                                    <p className="text-xs text-slate-400 font-medium italic">No updates recorded yet.</p>
+                                  ) : (
+                                    <div className="space-y-2.5">
+                                      {notes.map(u => (
+                                        <div key={u.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
+                                          <div className="flex items-center justify-between text-xs font-bold">
+                                            <span className="text-orange-600 font-black">{u.date}</span>
+                                            <span className="text-slate-400">{u.author}</span>
+                                          </div>
+                                          <p className="text-xs font-bold text-slate-800 pt-0.5">{u.note}</p>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                          </div>
+                          <div className="contents">
+                            <CareerMessages key={student.studentId} studentId={student.studentId} user={user} />
+                            {/* Email history */}
+                            <div className="min-w-0 space-y-3 pb-16 @4xl:pb-0">
+                              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                                <h4 className="text-base font-bold text-slate-900 tracking-tight">Email History</h4>
+                                <button
+                                  onClick={() => setIsSendCareerEmailOpen(true)}
+                                  className="text-xs font-black text-orange-600 hover:text-orange-700 flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Mail className="w-3.5 h-3.5" />
+                                  <span>+ Compose Email</span>
+                                </button>
+                              </div>
+                              <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 @2xl:p-5 space-y-3">
+                                {(!student.emailHistory || student.emailHistory.length === 0) ? (
+                                  <p className="text-xs text-slate-400 font-medium italic">No emails sent yet.</p>
+                                ) : (
+                                  student.emailHistory.map(em => (
+                                    <div key={em.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-2">
+                                      <div className="flex items-center justify-between">
+                                        <span className="text-xs font-black text-slate-500">{em.date}</span>
+                                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-600 border border-emerald-100">
+                                          {em.status || 'Status: SENT'}
+                                        </span>
+                                      </div>
+                                      <h6 className="text-sm font-black text-slate-900">{em.subject}</h6>
+                                      <p className="text-xs text-slate-600 font-medium line-clamp-2 leading-relaxed">
+                                        {em.body}
+                                      </p>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -8784,7 +8334,9 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                       <div className={`w-12 h-12 rounded-2xl flex items-center justify-center font-black text-xl shrink-0 shadow-inner ${
                                         isBanking ? 'bg-emerald-100 text-emerald-700' : isFinance ? 'bg-purple-100 text-purple-700' : isIT ? 'bg-cyan-100 text-cyan-700' : 'bg-orange-100 text-orange-600'
                                       }`}>
-                                        {isBanking ? '🏦' : isFinance ? '📈' : isIT ? '💻' : '🏢'}
+                                        {company.logoUrl?.startsWith('data:image/jpeg;base64,') ? (
+                                          <img src={company.logoUrl} alt="" className="w-full h-full object-contain rounded-2xl" />
+                                        ) : isBanking ? '🏦' : isFinance ? '📈' : isIT ? '💻' : '🏢'}
                                       </div>
                                       <div>
                                         <div className="flex items-center gap-2 flex-wrap">
@@ -8795,7 +8347,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                             isIT ? 'bg-cyan-50 text-cyan-700 border border-cyan-200' :
                                             'bg-slate-100 text-slate-700 border border-slate-200'
                                           }`}>
-                                            {company.industry}
+                                            {company.industry || 'Unspecified'}
                                           </span>
                                         </div>
                                         <p className="text-xs text-slate-400 font-medium mt-0.5">
@@ -8861,7 +8413,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                       <span className="text-[10px] uppercase font-black tracking-wider text-slate-400">Target Course</span>
                                       <p className="font-black text-slate-800 flex items-center gap-1.5">
                                         <GraduationCap className="w-3.5 h-3.5 text-orange-500" />
-                                        {company.targetCourse || 'banking course'}
+                                        {company.targetCourse || 'Unassigned'}
                                       </p>
                                     </div>
                                     <div className="text-right">
@@ -8909,9 +8461,9 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                     </div>
                   ) : (
                     /* ── View B: Student Applications List ── */
-                    <div className="space-y-6">
+                    <div className="@container space-y-6 [overflow-wrap:anywhere]">
                       {/* Top Header with Corner Add Company Button (Website Orange Theme) */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 sm:p-6 rounded-3xl border border-slate-200/90 shadow-sm">
+                      <div className="flex flex-col @4xl:flex-row @4xl:items-center justify-between gap-4 bg-white p-5 sm:p-6 rounded-3xl border border-slate-200/90 shadow-sm">
                         <div className="flex items-center gap-3.5">
                           <div className="w-12 h-12 rounded-2xl bg-orange-50 border border-orange-100 text-orange-500 flex items-center justify-center font-bold shrink-0 shadow-inner">
                             <GraduationCap className="w-6 h-6 text-orange-500" />
@@ -8923,7 +8475,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         </div>
 
                         {/* Top-Right Corner Action Buttons */}
-                        <div className="flex items-center gap-2.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2.5">
                           <button
                             onClick={() => setCareerSubTab('companies')}
                             className="flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-black transition-all border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 shadow-2xs hover:border-slate-300 cursor-pointer active:scale-95"
@@ -8937,14 +8489,14 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 active:scale-95 text-white rounded-2xl font-black text-xs shadow-lg shadow-orange-500/25 transition-all cursor-pointer"
                           >
                             <Plus className="w-4 h-4 stroke-[3]" />
-                            <span>+ Add Company</span>
+                            <span>Add Company</span>
                           </button>
                         </div>
                       </div>
 
                       {/* Filter Tabs */}
-                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                        {['All', 'Verified', 'Pending', 'Needs Modification'].map(tab => (
+                      <div className="flex flex-wrap items-center gap-2 overflow-x-auto pb-1">
+                        {careerTabs.map(tab => (
                           <button
                             key={tab}
                             onClick={() => setCareerFilterTab(tab)}
@@ -8954,32 +8506,16 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'
                             }`}
                           >
-                            {tab} Applications ({
-                              tab === 'All'
-                                ? careerStudentsList.length
-                                : (tab === 'Pending'
-                                    ? careerStudentsList.filter(s => s.status === 'Pending' || s.status === 'Under Review').length
-                                    : careerStudentsList.filter(s => s.status === tab).length)
-                            })
+                            {tab} Applications ({careerStudentsList.filter(s => matchesCareerTab(s, tab)).length})
                           </button>
                         ))}
                       </div>
 
                       {/* Applications List */}
                       {(() => {
-                        const q = searchQuery.toLowerCase().trim();
-                        const filtered = careerStudentsList.filter(s => {
-                          const matchSearch = !q ||
-                            (s.studentName || '').toLowerCase().includes(q) ||
-                            (s.studentId || '').toLowerCase().includes(q) ||
-                            (s.email || '').toLowerCase().includes(q) ||
-                            (s.appliedCompany || '').toLowerCase().includes(q) ||
-                            (s.completedCourse?.title || '').toLowerCase().includes(q);
-                          if (!matchSearch) return false;
-                          if (careerFilterTab === 'All') return true;
-                          if (careerFilterTab === 'Pending') return s.status === 'Pending' || s.status === 'Under Review';
-                          return (s.status || '').toLowerCase() === careerFilterTab.toLowerCase();
-                        });
+                        if (careerLoad === 'loading') return <p>Loading applications…</p>;
+                        if (careerLoad === 'error') return <p role="alert">Unable to load career applications. Check Firestore access and reopen this page.</p>;
+                        const filtered = careerStudentsList.filter(s => matchesCareerTab(s, careerFilterTab, searchQuery));
 
                         if (filtered.length === 0) {
                           return (
@@ -8992,17 +8528,14 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         }
 
                         return (
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                          <div className="grid grid-cols-1 @4xl:grid-cols-2 gap-5">
                             {filtered.map(student => (
                               <div
                                 key={student.id}
-                                onClick={() => {
-                                  setSelectedCareerStudentId(student.id);
-                                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                                }}
+                                onClick={e => openCareerStudent(e, student.id)}
                                 className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 space-y-4 hover:shadow-xl hover:border-orange-400 transition-all cursor-pointer relative overflow-hidden group"
                               >
-                                <div className="flex items-center justify-between gap-3">
+                                <div className="flex flex-wrap items-center justify-between gap-3">
                                   <div className="flex items-center gap-3.5">
                                     <div className="w-12 h-12 rounded-full bg-orange-100 text-orange-600 font-black text-xl flex items-center justify-center shrink-0 shadow-inner group-hover:scale-105 transition-transform">
                                       {student.initial || student.studentName.charAt(0)}
@@ -9026,13 +8559,13 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                                 {/* Completed Course / Applied Opportunity Box */}
                                 <div className="p-3.5 rounded-2xl bg-orange-50/60 border border-orange-100 space-y-1">
-                                  <div className="flex items-center justify-between text-xs font-black">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-black">
                                     <span className="text-orange-700 flex items-center gap-1.5 truncate max-w-[80%]">
                                       <GraduationCap className="w-4 h-4 text-orange-600 shrink-0" />
                                       <span className="truncate">{student.completedCourse?.title}</span>
                                     </span>
-                                    <span className="px-2 py-0.5 rounded-md text-[10px] bg-emerald-100 text-emerald-800 shrink-0">
-                                      {student.completedCourse?.status || 'APPLIED'}
+                                    <span className="px-2 py-0.5 max-w-full rounded-md text-[10px] bg-emerald-100 text-emerald-800 shrink-0">
+                                      {student.completedCourse.id}
                                     </span>
                                   </div>
                                   <p className="text-[11px] text-slate-500 font-medium pl-5">
@@ -9047,16 +8580,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                   )}
                                 </div>
 
-                                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                                   <div className="text-xs font-bold text-slate-500">
                                     {student.email}
                                   </div>
                                   <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setSelectedCareerStudentId(student.id);
-                                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                                    }}
+                                    onClick={e => openCareerStudent(e, student.id)}
                                     className="flex items-center gap-1.5 px-4 py-2 bg-slate-900 group-hover:bg-orange-500 hover:bg-orange-600 active:scale-95 text-white rounded-xl text-xs font-black transition-all cursor-pointer shadow-sm"
                                   >
                                     <span>View Career Details</span>
@@ -9214,6 +8743,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
               {/* ── Header ── */}
               <div className="flex-shrink-0 bg-white border-b border-gray-100 h-16 px-10 flex items-center gap-4 shadow-sm">
                 <button
+                  disabled={preparingThumbnail || publishingCourse}
                   onClick={() => setIsCreateCourseOpen(false)}
                   className="w-9 h-9 rounded-xl bg-gray-50 hover:bg-gray-100 flex items-center justify-center transition-colors"
                 >
@@ -9235,7 +8765,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   <div>
                     <p className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-3">Course Thumbnail</p>
                     <label className="block cursor-pointer group">
-                      <input type="file" className="hidden" accept="image/*" onChange={handleThumbnailUpload} />
+                      <input type="file" className="hidden" accept="image/*" disabled={preparingThumbnail || publishingCourse} onChange={handleThumbnailUpload} />
                       <div className={`w-full aspect-video rounded-2xl border-2 border-dashed flex flex-col items-center justify-center transition-all overflow-hidden ${newCourseForm.thumbnail
                           ? 'border-transparent'
                           : 'border-gray-200 hover:border-orange-300 bg-gray-50 hover:bg-orange-50/30'
@@ -9323,7 +8853,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           categoriesList.forEach(c => { if (c.name) names.add(c.name.trim()); });
                           coursesList.forEach(c => { const n = (c.subject || c.category || '').trim(); if (n) names.add(n); });
                           const allCats = [...names].sort();
-                          return allCats.length > 0 ? allCats : ['Mathematics', 'Language', 'Science', 'Philosophy', 'Arts'];
+                          return allCats.length > 0 ? allCats : starterCategories;
                         })().map(cat => (
                           <button
                             key={cat}
@@ -9342,7 +8872,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       <input
                         type="text"
                         placeholder="Or type a custom category..."
-                        value={!['Mathematics', 'Language', 'Science', 'Philosophy', 'Arts'].includes(newCourseForm.category) && !categoriesList.find(c => c.name === newCourseForm.category) && !coursesList.find(c => (c.subject || c.category) === newCourseForm.category) ? newCourseForm.category : ''}
+                        value={!starterCategories.includes(newCourseForm.category) && !categoriesList.find(c => c.name === newCourseForm.category) && !coursesList.find(c => (c.subject || c.category) === newCourseForm.category) ? newCourseForm.category : ''}
                         onChange={e => setNewCourseForm({ ...newCourseForm, category: e.target.value })}
                         className="w-full bg-white border border-gray-200 rounded-xl px-4 py-3 text-sm text-gray-900 placeholder:text-gray-300 outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100 transition-all mt-2"
                       />
@@ -9390,6 +8920,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                     <div className="flex items-center gap-4 pb-4">
                       <button
                         type="button"
+                        disabled={preparingThumbnail || publishingCourse}
                         onClick={() => setIsCreateCourseOpen(false)}
                         className="px-6 py-3.5 rounded-xl border border-gray-200 text-sm font-medium text-gray-600 hover:bg-gray-50 transition-all"
                       >
@@ -9397,11 +8928,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       </button>
                       <button
                         type="button"
+                        disabled={preparingThumbnail || publishingCourse}
                         onClick={handleAdminCreateCourse}
                         className="flex-1 flex items-center justify-center gap-2.5 py-3.5 bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold rounded-xl transition-all active:scale-[0.98] shadow-md shadow-orange-200"
                       >
                         <Upload className="w-4 h-4" />
-                        Publish Course
+                        {preparingThumbnail ? 'Preparing image…' : publishingCourse ? 'Publishing…' : 'Publish Course'}
                       </button>
                     </div>
 
@@ -12042,12 +11574,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
         {/* Send Career Guidance Email Modal */}
         <AnimatePresence>
           {isSendCareerEmailOpen && (
-            <div className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+            <div className="fixed inset-0 z-[120] flex items-start justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
               <motion.div
                 initial={{ opacity: 0, scale: 0.96, y: 10 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.96, y: 10 }}
-                className="bg-white rounded-3xl p-6 sm:p-7 max-w-[480px] w-full shadow-2xl border border-slate-100 my-auto space-y-4"
+                className="bg-white rounded-3xl p-6 sm:p-7 max-w-[480px] w-full shadow-2xl border border-slate-100 my-auto space-y-4 [overflow-wrap:anywhere]"
               >
                 <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                   <div className="flex items-center gap-3">
@@ -12057,7 +11589,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                     <div>
                       <h3 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">Compose Career Email</h3>
                       <p className="text-xs text-slate-400 font-medium">
-                        Recipient: {careerStudentsList.find(s => s.id === selectedCareerStudentId)?.email || 'snehalatal@gmail.com'}
+                        Recipient: {careerStudentsList.find(s => s.id === selectedCareerStudentId)?.email || 'No email provided'}
                       </p>
                     </div>
                   </div>
@@ -12070,6 +11602,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                 </div>
 
                 <form onSubmit={handleSendCareerEmailSubmit} className="space-y-4 pt-1">
+                  <p className="text-xs text-slate-500">Review and send the draft in your email app. If it doesn’t open, copy the text below.</p>
                   <div>
                     <label className="text-xs font-black text-slate-700 block mb-1">Subject *</label>
                     <input
@@ -12103,11 +11636,11 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       Cancel
                     </button>
                     <button
-                      type="submit"
+                      type="submit" disabled={!careerEmailForm.subject.trim() || !careerEmailForm.body.trim()}
                       className="flex-1 py-3 px-5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 active:scale-95 text-white rounded-full font-black text-xs shadow-md shadow-orange-500/20 transition-all cursor-pointer text-center flex items-center justify-center gap-1.5"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      <span>Send Email</span>
+                      <span>Open email app</span>
                     </button>
                   </div>
                 </form>
@@ -12147,7 +11680,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                     </div>
                   </div>
                   <button
-                    disabled={savingCompany}
+                    disabled={savingCompany || preparingLogo}
                     onClick={() => {
                       setCompanyFormData(initialCompanyFormData);
                       setIsAddCompanyOpen(false);
@@ -12176,6 +11709,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             <input
                               type="text"
                               required
+                              name="companyName"
                               placeholder="Enter company name"
                               value={companyFormData.name}
                               onChange={e => setCompanyFormData(prev => ({ ...prev, name: e.target.value }))}
@@ -12192,6 +11726,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             <input
                               type="file"
                               accept="image/*"
+                              disabled={savingCompany || preparingLogo}
                               onChange={handleLogoUpload}
                               className="hidden"
                             />
@@ -12218,6 +11753,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               type="email"
                               required
                               readOnly={accountLinked}
+                              name="companyEmail"
                               placeholder="Enter company email"
                               value={companyFormData.email}
                               onChange={e => setCompanyFormData(prev => ({ ...prev, email: e.target.value }))}
@@ -12247,6 +11783,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               disabled={accountLinked}
                               required={!accountLinked}
                               minLength={8}
+                              name="companyPassword"
                               autoComplete="new-password"
                               placeholder={accountLinked ? 'Password unchanged' : 'Create or generate password'}
                               value={companyFormData.password}
@@ -12331,15 +11868,16 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       <div className="flex items-center gap-3 pt-4 border-t border-slate-100">
                         <button
                           type="submit"
-                          disabled={savingCompany}
+                          disabled={savingCompany || preparingLogo}
                           className="flex items-center justify-center gap-2 px-6 py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 active:scale-95 text-white rounded-2xl text-xs font-black shadow-lg shadow-orange-500/25 transition-all cursor-pointer"
                         >
                           <Send className="w-4 h-4" />
-                          <span>{editingCompanyId ? 'Save Company Changes' : 'Create Company'}</span>
+                          <span>{preparingLogo ? 'Preparing logo…' : savingCompany ? 'Saving…' : editingCompanyId ? 'Save Company Changes' : 'Create Company'}</span>
                         </button>
                         
                         <button
                           type="button"
+                          disabled={savingCompany || preparingLogo}
                           onClick={handleResetCompanyForm}
                           className="flex items-center justify-center gap-2 px-5 py-3 bg-white border border-slate-200 hover:bg-slate-50 active:scale-95 text-slate-700 rounded-2xl text-xs font-bold transition-all cursor-pointer shadow-xs"
                         >
@@ -12363,7 +11901,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             <img src={companyFormData.logoUrl} alt="Logo Preview" className="w-full h-full object-contain" />
                           ) : (
                             <div className="text-4xl">
-                              {companyFormData.industry === 'Banking' ? '🏦' : companyFormData.industry === 'Finance' ? '📈' : companyFormData.industry === 'IT / Software' ? '💻' : '🏢'}
+                              {editingPartner?.industry === 'Banking' ? '🏦' : editingPartner?.industry === 'Finance' ? '📈' : editingPartner?.industry === 'IT / Software' ? '💻' : '🏢'}
                             </div>
                           )}
                         </div>
@@ -13278,22 +12816,23 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
-              onClick={(e) => { if (e.target === e.currentTarget) setApproveCourseModal(null); }}
+              onClick={(e) => { if (!reviewingId && e.target === e.currentTarget) setApproveCourseModal(null); }}
             >
               <motion.div
                 key="approve-course-modal"
                 initial={{ opacity: 0, scale: 0.95, y: 16 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95, y: 16 }}
-                className="w-full max-w-lg bg-white rounded-[2rem] p-6 shadow-2xl border border-slate-100 flex flex-col gap-6 relative"
+                className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white rounded-[2rem] p-6 shadow-2xl border border-slate-100 flex flex-col gap-6 relative"
               >
                 <div className="flex justify-between items-center pb-2 border-b border-slate-100">
                   <div>
                     <h3 className="text-lg font-black text-slate-900">Approve Course</h3>
                     <p className="text-xs text-slate-500 font-semibold mt-0.5 truncate max-w-[360px]">{approveCourseModal.title}</p>
+                    <p className="text-xs text-slate-500">Includes all course materials ({reviewSummary(approveCourseModal).total})</p>
                   </div>
                   <button 
-                    onClick={() => setApproveCourseModal(null)}
+                    disabled={!!reviewingId} onClick={() => setApproveCourseModal(null)}
                     className="w-8 h-8 rounded-full bg-slate-50 flex items-center justify-center text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition-colors"
                   >
                     <XCircle className="w-5 h-5" />
@@ -13310,21 +12849,22 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                     <div>
                       <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Course Price</p>
                       <p className="text-xs font-black text-slate-900 mt-1">
-                        {approveCourseModal.price === 'Free' ? 'Free' : `₹${approveCourseModal.price}`}
+                        {reviewPrice(approveCourseModal.price)}
                       </p>
                     </div>
                   </div>
 
                   {/* Custom Commission Toggle */}
-                  {approveCourseModal.price !== 'Free' && (
+                  {reviewPrice(approveCourseModal.price) !== 'Free' && (
                     <div className="space-y-3">
                       <label className="flex items-center gap-2.5 cursor-pointer select-none">
                         <input
                           type="checkbox"
                           checked={useCustomCommission}
+                          disabled={!!reviewingId}
                           onChange={(e) => {
                             setUseCustomCommission(e.target.checked);
-                            setApproveCommissionInput(e.target.checked ? globalCommission : '');
+                            setApproveCommissionInput(e.target.checked ? (approveCourseModal.commission ?? globalCommission) : '');
                           }}
                           className="w-4 h-4 rounded text-orange-500 focus:ring-orange-500 border-slate-300"
                         />
@@ -13345,6 +12885,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               min="0"
                               max="100"
                               value={approveCommissionInput === '' ? 0 : approveCommissionInput}
+                              disabled={!!reviewingId}
+                              step="0.01"
                               onChange={e => setApproveCommissionInput(Number(e.target.value))}
                               className="flex-1 h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-orange-500"
                             />
@@ -13354,15 +12896,10 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 min="0"
                                 max="100"
                                 value={approveCommissionInput}
-                                onChange={e => {
-                                  let val = e.target.value;
-                                  if (val !== '') {
-                                    const num = Number(val);
-                                    if (num < 0) val = 0;
-                                    if (num > 100) val = 100;
-                                  }
-                                  setApproveCommissionInput(val);
-                                }}
+                                disabled={!!reviewingId}
+                                step="any"
+                                aria-label="Custom commission percentage"
+                                onChange={e => setApproveCommissionInput(e.target.value)}
                                 className="w-full bg-white border border-slate-200 rounded-xl pl-3 pr-7 py-2 text-xs font-semibold text-slate-900 placeholder:text-slate-300 outline-none focus:border-orange-500 transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                                 placeholder="e.g. 10"
                               />
@@ -13374,6 +12911,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                       {/* Revenue Preview Cards */}
                       {(() => {
+                        if (!commissionValid) return <p role="alert" className="text-xs text-red-600">Enter a commission from 0% to 100%.</p>;
                         const originalPrice = Number(approveCourseModal.price) || 0;
                         const activeCommission = useCustomCommission ? (Number(approveCommissionInput) || 0) : globalCommission;
                         const platformCut = Math.round((originalPrice * activeCommission) / 100);
@@ -13385,15 +12923,15 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             <div className="grid grid-cols-3 gap-3">
                               <div className="bg-white p-3 rounded-xl border border-slate-100 shadow-sm text-center">
                                 <p className="text-[9px] font-bold text-slate-400 uppercase">Student Pays</p>
-                                <p className="text-sm font-black text-slate-800 mt-1">₹{originalPrice}</p>
+                                <p className="text-sm font-black text-slate-800 mt-1">{reviewPrice(originalPrice)}</p>
                               </div>
                               <div className="bg-red-50/50 p-3 rounded-xl border border-red-100 shadow-sm text-center">
                                 <p className="text-[9px] font-bold text-red-500 uppercase">Platform Cut ({activeCommission}%)</p>
-                                <p className="text-sm font-black text-red-600 mt-1">₹{platformCut}</p>
+                                <p className="text-sm font-black text-red-600 mt-1">{reviewPrice(platformCut, '₹0')}</p>
                               </div>
                               <div className="bg-emerald-50/50 p-3 rounded-xl border border-emerald-100 shadow-sm text-center">
                                 <p className="text-[9px] font-bold text-emerald-500 uppercase">Trainer Earns</p>
-                                <p className="text-sm font-black text-emerald-600 mt-1">₹{trainerRevenue}</p>
+                                <p className="text-sm font-black text-emerald-600 mt-1">{reviewPrice(trainerRevenue, '₹0')}</p>
                               </div>
                             </div>
                           </div>
@@ -13405,21 +12943,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                 <div className="flex gap-3">
                   <button
-                    onClick={() => setApproveCourseModal(null)}
+                    disabled={!!reviewingId} onClick={() => setApproveCourseModal(null)}
                     className="flex-1 py-3.5 rounded-2xl border border-slate-200 text-sm font-bold text-slate-500 hover:bg-slate-50 transition-colors"
                   >
                     Cancel
                   </button>
                   <button
-                    onClick={() => {
-                      const comm = useCustomCommission && approveCommissionInput !== '' 
-                        ? Number(approveCommissionInput) 
-                        : null;
-                      handleConfirmCourseApproval(approveCourseModal.id, comm);
-                    }}
-                    className="flex-1 py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-black transition-colors shadow-md shadow-emerald-100"
+                    disabled={!!reviewingId || !commissionValid}
+                    onClick={() => recordReview(approveCourseModal, 'approved', useCustomCommission ? Number(approveCommissionInput) : null)}
+                    className="flex-1 py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-black transition-colors shadow-md shadow-emerald-100 disabled:opacity-50"
                   >
-                    Approve Course
+                    {reviewingId ? 'Saving…' : 'Approve Course'}
                   </button>
                 </div>
               </motion.div>

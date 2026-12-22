@@ -4,7 +4,6 @@
 const BUNNY_STORAGE_ZONE = import.meta.env.VITE_BUNNY_STORAGE_ZONE;
 const BUNNY_STORAGE_ENDPOINT = import.meta.env.VITE_BUNNY_STORAGE_ENDPOINT;
 const BUNNY_STORAGE_URL = import.meta.env.VITE_BUNNY_STORAGE_URL;
-const BUNNY_ACCESS_KEY = import.meta.env.VITE_BUNNY_ACCESS_KEY;
 const BUNNY_CDN_URL = import.meta.env.VITE_BUNNY_CDN_URL;
 const BUNNY_VIDEO_LIBRARY_ID = import.meta.env.VITE_BUNNY_VIDEO_LIBRARY_ID;
 
@@ -70,7 +69,11 @@ export const uploadToBunny = (file, folder = 'videos', onProgress = null) => {
           reject(err);
         }
       } else {
-        reject(new Error(`Upload failed with status ${xhr.status}: ${xhr.responseText}`));
+        const error = new Error([401, 403].includes(xhr.status)
+          ? 'Bunny Storage rejected the upload. Ask the administrator to check the storage zone settings.'
+          : `Upload failed with status ${xhr.status}: ${xhr.responseText}`);
+        error.status = xhr.status;
+        reject(error);
       }
     };
 

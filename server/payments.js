@@ -1,3 +1,4 @@
+import { dbNodes } from '../src/utils/firestoreSchema.js';
 import express from 'express';
 import { Buffer } from 'node:buffer';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
@@ -22,13 +23,13 @@ export function paymentRoutes({ db, verify, config, send = fetch }) {
       const { uid } = await verify(token).catch(() => check(false, 401));
       const courseId = req.body?.courseId;
       check(typeof courseId === 'string' && /^[\w-]{1,128}$/.test(courseId));
-      const courseRef = db.collection('bharatam_courses').doc(courseId);
+      const courseRef = db.collection(dbNodes.courses).doc(courseId);
       const enrollmentId = createHash('sha256').update(JSON.stringify([uid, courseId])).digest('hex');
-      const lock = db.collection('checkout_sessions').doc(enrollmentId);
+      const lock = db.collection(dbNodes.checkoutSessions).doc(enrollmentId);
       const [user, course, existing, settings, session] = await Promise.all([
-        db.collection('bharatam_users').doc(uid).get(), courseRef.get(),
-        db.collection('enrollments').where('userId', '==', uid).where('courseId', '==', courseId).limit(1).get(),
-        db.doc('bharatam_settings/global').get(), lock.get()
+        db.collection(dbNodes.users).doc(uid).get(), courseRef.get(),
+        db.collection(dbNodes.enrollments).where('userId', '==', uid).where('courseId', '==', courseId).limit(1).get(),
+        db.collection(dbNodes.settings).doc('global').get(), lock.get()
       ]);
       const c = course.data();
       check(user.exists && !user.get('isBlocked') && published(c) && c.trainerId && c.trainerId !== uid, 403);
@@ -51,7 +52,7 @@ export function paymentRoutes({ db, verify, config, send = fetch }) {
           courseTitle: c.courseName || c.title || '', amount, currency: 'INR', enrollmentId, status: 'created' };
         const batch = db.batch();
         batch.create(lock, order);
-        batch.create(db.collection('checkout_orders').doc(data.id), order);
+        batch.create(db.collection(dbNodes.checkoutOrders).doc(data.id), order);
         await batch.commit();
       }
       check(order.status === 'created' && order.amount === amount && order.trainerId === c.trainerId, 409);
@@ -70,22 +71,22 @@ export function paymentRoutes({ db, verify, config, send = fetch }) {
       const payment = event.payload?.payment?.entity;
       check(payment?.status === 'captured' && payment.captured === true && !payment.amount_refunded &&
         /^pay_[a-zA-Z0-9]+$/.test(payment.id) && /^order_[a-zA-Z0-9]+$/.test(payment.order_id));
-      const ref = db.collection('checkout_orders').doc(payment.order_id);
+      const ref = db.collection(dbNodes.checkoutOrders).doc(payment.order_id);
       await db.runTransaction(async tx => {
         const order = (await tx.get(ref)).data();
         check(order && order.amount === payment.amount && order.currency === payment.currency, 409);
         if (order.status === 'paid' && order.paymentId === payment.id) return;
         check(order.status === 'created', 409);
-        const courseRef = db.collection('bharatam_courses').doc(order.courseId);
+        const courseRef = db.collection(dbNodes.courses).doc(order.courseId);
         const course = (await tx.get(courseRef)).data();
         check(published(course) && course.trainerId === order.trainerId, 409);
         const timestamp = FieldValue.serverTimestamp();
         const paid = { paymentId: payment.id, status: 'paid', paidAt: timestamp };
         const record = { ...order, ...paid, amount: order.amount / 100, createdAt: timestamp, paymentMethod: 'Razorpay' };
         tx.update(ref, paid);
-        tx.update(db.collection('checkout_sessions').doc(order.enrollmentId), paid);
-        tx.create(db.collection('purchases').doc(payment.id), record);
-        tx.create(db.collection('enrollments').doc(order.enrollmentId), {
+        tx.update(db.collection(dbNodes.checkoutSessions).doc(order.enrollmentId), paid);
+        tx.create(db.collection(dbNodes.purchases).doc(payment.id), record);
+        tx.create(db.collection(dbNodes.enrollments).doc(order.enrollmentId), {
           ...record, status: 'active', enrolledAt: timestamp
         });
         const count = course.enrollmentCount ?? course.studentsEnrolled ?? 0;

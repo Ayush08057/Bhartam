@@ -12,6 +12,7 @@ test('known roles use their own portal', () => {
 
 test('reject invalid, blocked or unassigned profiles', () => {
   for (const profile of [null, {}, { uid: 'x', role: 'unknown' },
+    { uid: 'x', role: 'student' }, { uid: 'x', role: 'learner' },
     { role: 'admin' }, { uid: 'x', role: 'trainer', isBlocked: true },
     { uid: 'x', role: 'admin', isBlocked: true },
     { uid: 'x', role: 'company', companyData: { isBlocked: true } }

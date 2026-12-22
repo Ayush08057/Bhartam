@@ -1,3 +1,4 @@
+import { saleSources } from './firestoreSchema.js';
 export function courseStatus({ approvalStatus, status }) {
   if (approvalStatus === 'approved') return 'Approved';
   if (approvalStatus === 'pending') return 'Pending Review';
@@ -9,7 +10,7 @@ export function courseStatus({ approvalStatus, status }) {
 // Only one source contributes at a time. Keep watching higher priorities
 // so the first new purchase immediately supersedes legacy records.
 export function watchPurchases(listen, publish) {
-  const sources = ['purchases', 'payments', 'orders', 'enrollments'];
+  const sources = saleSources;
   function watch(index) {
     let closed = false;
     let stopFallback;

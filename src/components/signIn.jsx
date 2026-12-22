@@ -1,10 +1,27 @@
 
 import { useState } from "react";
 import { db, auth } from "../firebase";
-import { signInWithEmailAndPassword, signOut } from "firebase/auth";
+import { sendPasswordResetEmail, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { emailProfile } from "../utils/portalSession";
 import PhoneCode from './PhoneCode';
 import { useTrainerPhone } from './useTrainerPhone';
+
+function loginError(code) {
+  const messages = {
+    'auth/invalid-email': 'Enter a valid email address.',
+    'auth/user-disabled': 'This account is disabled. Contact your administrator.',
+    'auth/network-request-failed': 'Check your internet connection and try again.',
+    'auth/too-many-requests': 'Too many attempts. Please wait before trying again.',
+    'auth/operation-not-allowed': 'Email and password sign-in is disabled for this Firebase project.',
+    'auth/unauthorized-domain': 'This website domain is not authorized for Firebase sign-in.',
+    'auth/invalid-api-key': 'The Firebase API key is invalid. Check the website configuration.',
+    'auth/app-not-authorized': 'This site is not authorized to use the configured Firebase API key.',
+  };
+  if (['auth/invalid-credential', 'auth/invalid-login-credentials', 'auth/wrong-password', 'auth/user-not-found'].includes(code)) {
+    return 'Firebase could not verify this email and password. Check the email or select Forgot password? to reset your password.';
+  }
+  return messages[code] || 'Sign-in service error (' + (code || 'unknown') + '). Please contact your administrator.';
+}
 
 export default function SignIn({ onSwitch, onLoginSuccess }) {
   const [phoneNumber, setPhoneNumber] = useState("");
@@ -19,7 +36,24 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
   const [password, setPassword] = useState("");
 
 
-  // SUBMIT
+  const requestReset = async event => {
+    if (isLoading || !isAdminMode) return;
+    const field = event.currentTarget.form.elements.namedItem('email');
+    if (!field.reportValidity()) return;
+    const address = field.value.trim().toLowerCase();
+    if (!window.confirm('Send a password reset link to ' + address + '?')) return;
+    setIsLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, address);
+      setPassword('');
+      alert('If this email has a password account, check your inbox and spam folder for a reset link. Then sign in with your new password.');
+    } catch (error) {
+      alert(loginError(error.code));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
 
@@ -35,13 +69,17 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
 
     let signedIn = false;
     try {
-      await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+      // Read the displayed values, including browser password-manager autofill.
+      const fields = new FormData(e.currentTarget);
+      await signInWithEmailAndPassword(auth, fields.get('email').trim().toLowerCase(), fields.get('password'));
       signedIn = true;
       const profile = await emailProfile(auth, db);
       onLoginSuccess?.(profile);
     } catch (error) {
       if (signedIn) await signOut(auth).catch(() => console.warn('Sign-out failed'));
       const message = {
+        'portal/missing': 'Login verified. No portal profile is linked to this account. Ask your administrator to restore the profile.',
+        'portal/blocked': 'This account is blocked. Contact your administrator.',
         'auth/network-request-failed': 'Check your internet connection and try again.',
         'auth/too-many-requests': 'Too many attempts. Please wait before trying again.',
         unavailable: 'The account service is unavailable. Please try again shortly.',
@@ -49,7 +87,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
       }[error.code];
       alert(message || (signedIn
         ? 'Your login was verified. Ask your administrator to check your role and active account link.'
-        : 'Unable to sign in. Check your email and password.'));
+        : loginError(error.code)));
     } finally {
       setIsLoading(false);
     }
@@ -85,7 +123,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
               ? "Sign in with your Super Admin or Partner Company credentials"
               : showOtp
                 ? `Enter OTP sent to +91 ${phoneNumber}`
-                : "Sign in with your phone number"}
+                : "Trainers sign in here. Students use the mobile app."}
           </p>
         </div>
 
@@ -100,7 +138,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
                 : 'text-gray-600 hover:text-gray-900'
               }`}
           >
-            📱 Trainer / Learner
+            📱 Trainer Login
           </button>
           <button
             type="button"
@@ -129,21 +167,28 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
               <div className="flex items-center bg-gray-50 border border-gray-200 rounded-2xl px-4 py-3.5 mb-4 focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-100 transition-all">
                 <input
                   type="email"
+                  name="email"
+                  autoComplete="username"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="e.g. recruiter@hdfcbank.com or bhartam123@gmail.com"
+                  placeholder="Enter your registered email"
                   className="bg-transparent outline-none w-full text-gray-700 text-sm"
                 />
               </div>
 
               {/* PASSWORD */}
-              <label className="font-semibold text-gray-700 block mb-2 text-sm">
-                Password
-              </label>
+              <div className="flex items-center justify-between mb-2">
+                <label htmlFor="portal-password" className="font-semibold text-gray-700 text-sm">Password</label>
+                <button type="button" disabled={isLoading} onClick={requestReset}
+                  className="text-sm font-semibold text-orange-700 hover:underline">Forgot password?</button>
+              </div>
               <div className="flex items-center bg-gray-50 border border-gray-200 rounded-2xl px-4 py-3.5 mb-6 focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-100 transition-all">
                 <input
                   type="password"
+                  id="portal-password"
+                  name="password"
+                  autoComplete="current-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -192,7 +237,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
           {/* BUTTON */}
           <button
             type="submit"
-            disabled={isLoading}
+            disabled={isLoading || (!isAdminMode && !!phone.retryLabel)}
             className="w-full bg-gradient-to-r from-orange-500 to-orange-300 text-white py-4 rounded-2xl font-bold text-lg shadow-lg hover:opacity-90 transition"
           >
             {isLoading
@@ -201,7 +246,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
                 ? "Login to Portal"
                 : showOtp
                   ? "Verify & Login"
-                  : "Send OTP"}
+                  : phone.retryLabel || "Send OTP"}
           </button>
         </form>
 
@@ -222,7 +267,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
         ) : !showOtp && (
           <div className="text-center mt-6">
             <span className="text-gray-500">
-              Don't have an account?
+              New trainer?
             </span>
 
             <button
@@ -230,7 +275,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
               onClick={() => onSwitch && onSwitch("signup")}
               className="ml-2 text-orange-500 font-bold"
             >
-              Sign Up
+              Sign Up as Trainer
             </button>
           </div>
         )}

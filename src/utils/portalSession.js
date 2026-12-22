@@ -1,3 +1,4 @@
+import { dbNodes } from './firestoreSchema.js';
 import { signOut } from 'firebase/auth';
 import { doc, getDocFromServer } from 'firebase/firestore';
 import { loadTrainer } from './trainerAuth.js';
@@ -29,13 +30,18 @@ async function resolveEmailProfile(auth, db, allowCompany) {
   await auth.authStateReady();
   const identity = auth.currentUser;
   if (!identity || identity.isAnonymous) throw new Error('Administrator sign-in required');
-  const snapshot = await getDocFromServer(doc(db, 'bharatam_users', identity.uid));
-  const session = portalSession({ ...snapshot.data(), uid: identity.uid });
+  const snapshot = await getDocFromServer(doc(db, dbNodes.users, identity.uid));
+  const profile = snapshot.data();
+  if (!profile) throw Object.assign(new Error('Profile missing'), { code: 'portal/missing' });
+  if (profile.isBlocked) throw Object.assign(new Error('Profile blocked'), { code: 'portal/blocked' });
+  if (profile.uid != null && profile.uid !== identity.uid) throw new Error('Profile link mismatch');
+  const session = portalSession({ ...profile, uid: identity.uid });
   if (allowCompany && session?.page === 'company_portal') {
-    if (snapshot.data().uid !== identity.uid) throw new Error('Company profile mismatch');
+    if (profile.uid !== identity.uid) throw new Error('Company profile mismatch');
     return recruiterProfile(auth, db, session.user);
   }
-  if (session?.page !== 'admin_dashboard' || auth.currentUser?.uid !== identity.uid) {
+  const authorized = ['superadmin', 'super_admin'].includes(profile.role) || profile.isSuperAdmin === true;
+  if (!authorized || session?.page !== 'admin_dashboard' || auth.currentUser?.uid !== identity.uid) {
     throw new Error('Administrator profile required');
   }
   return session.user;

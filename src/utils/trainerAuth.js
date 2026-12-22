@@ -1,11 +1,19 @@
+import { dbNodes } from './firestoreSchema.js';
 import { signOut } from 'firebase/auth';
 import { doc, getDocFromServer, runTransaction, serverTimestamp } from 'firebase/firestore';
 
 const messages = {
+  'trainer/app-only': 'Students register and sign in through the mobile app.',
   'trainer/phone': 'Enter a valid 10-digit Indian mobile number.',
   'trainer/name': 'Please enter your full name.',
   'trainer/missing': 'No trainer profile is linked to this number. New trainers can sign up. If you already have courses, contact your administrator to link your original account.',
   'trainer/access': 'This account cannot use trainer login. Please contact your administrator.',
+  'trainer/link-required': 'An existing profile needs to be linked by your administrator before you can sign in.',
+  'trainer/otp-config': 'Phone verification is not configured on the server. Contact your administrator.',
+  'trainer/otp-identity': 'The sign-in service is unavailable. Ask your administrator to check Firebase Admin access.',
+  'trainer/otp-origin': 'This website is not authorized for phone verification.',
+  'trainer/otp-service': 'The phone login service is unavailable. Please try again later.',
+  'trainer/otp-delivery': 'The SMS service could not send your code. Please try again later.',
   'auth/invalid-verification-code': 'Incorrect OTP. Check the code and try again.',
   'auth/code-expired': 'This code has expired. Request another OTP.',
   'auth/session-expired': 'This code has expired. Request another OTP.',
@@ -44,6 +52,7 @@ function trainerFrom(snapshot, identity) {
   if (!snapshot.exists()) fail('trainer/missing');
   const data = snapshot.data();
   const role = String(data.role).trim().toLowerCase();
+  if (['student', 'learner'].includes(role)) fail('trainer/app-only');
   if (snapshot.id !== identity.uid || (data.uid && data.uid !== identity.uid) ||
       data.isBlocked || data.isSuperAdmin || !['trainer', 'staff'].includes(role) ||
       ![phone, identity.phoneNumber].includes(String(data.phoneNumber))) fail('trainer/access');
@@ -54,7 +63,7 @@ export async function loadTrainer(auth, db) {
   await auth.authStateReady();
   const identity = auth.currentUser;
   requirePhone(identity);
-  const snapshot = await getDocFromServer(doc(db, 'bharatam_users', identity.uid));
+  const snapshot = await getDocFromServer(doc(db, dbNodes.users, identity.uid));
   if (auth.currentUser?.uid !== identity.uid) fail('trainer/access');
   return trainerFrom(snapshot, identity);
 }
@@ -69,7 +78,7 @@ export async function finishTrainerLogin(auth, db, confirmation, code, registrat
     if (registrationName !== undefined) {
       const fullName = registrationName.trim();
       if (!fullName) fail('trainer/name');
-      const ref = doc(db, 'bharatam_users', user.uid);
+      const ref = doc(db, dbNodes.users, user.uid);
       await runTransaction(db, async transaction => {
         const existing = await transaction.get(ref);
         if (existing.exists()) {

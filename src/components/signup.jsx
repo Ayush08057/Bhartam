@@ -36,8 +36,8 @@ export default function CreateAccount({ onSwitch, onLoginSuccess }) {
           <div className="w-16 h-16 rounded-full bg-gradient-to-br from-orange-500 to-orange-400 flex items-center justify-center shadow-lg mb-3">
             <span className="text-2xl">📝</span>
           </div>
-          <h1 className="text-2xl font-extrabold text-gray-900">{showOtp ? 'Verify OTP' : 'Create Account'}</h1>
-          <p className="text-sm text-gray-500 mt-1 font-medium">{showOtp ? 'Enter OTP sent to +91 ' + phoneNumber : 'Join Bharatam LMS today'}</p>
+          <h1 className="text-2xl font-extrabold text-gray-900">{showOtp ? 'Verify OTP' : 'Create Trainer Account'}</h1>
+          <p className="text-sm text-gray-500 mt-1 font-medium">{showOtp ? 'Enter OTP sent to +91 ' + phoneNumber : 'Students register and sign in through the mobile app.'}</p>
         </div>
 
         {/* Card */}
@@ -87,12 +87,12 @@ export default function CreateAccount({ onSwitch, onLoginSuccess }) {
           {/* Submit Button */}
           <button 
             type="submit"
-            disabled={isLoading}
+            disabled={isLoading || !!phone.retryLabel}
             className={`w-full bg-gradient-to-r from-orange-500 to-orange-400 text-white text-lg font-bold py-3.5 rounded-xl shadow-lg shadow-orange-100 flex items-center justify-center transition-all hover:translate-y-[-1px] active:scale-95 ${isLoading ? 'opacity-70 cursor-not-allowed' : ''}`}
           >
             {isLoading ? (
               <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-            ) : showOtp ? "Verify & Login" : "Sign Up"}
+            ) : showOtp ? "Verify & Login" : phone.retryLabel || "Sign Up"}
           </button>
         </form>
 

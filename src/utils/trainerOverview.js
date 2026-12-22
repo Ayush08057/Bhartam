@@ -1,3 +1,4 @@
+import { dbNodes } from './firestoreSchema.js';
 function timestamp(value) {
   if (value == null) return null;
   const ms = value.seconds != null ? value.seconds * 1000 : new Date(value).getTime();
@@ -5,8 +6,8 @@ function timestamp(value) {
 }
 
 export function trainerTransaction(data, source, id) {
-  const request = source === 'bharatam_withdrawal_requests';
-  const payout = source === 'payouts';
+  const request = source === dbNodes.withdrawals;
+  const payout = source === dbNodes.payouts;
   const debit = request || payout || ['payout', 'debit'].includes(data.type);
   const createdAt = timestamp(data.createdAt ?? data.purchasedAt ?? data.timestamp ?? data.date);
   const raw = String(data.status || (request ? 'pending' : 'completed')).toLowerCase();

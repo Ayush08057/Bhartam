@@ -1,3 +1,4 @@
+import { dbNodes } from '../utils/firestoreSchema.js';
 import { useCallback, useEffect, useState } from 'react';
 import { doc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -20,7 +21,7 @@ function Attempt({ uid, courseId, enrollmentId, quiz, version }) {
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const reference = useCallback(() => doc(db, 'learning_progress', uid, 'courses', courseId, 'practice', version),
+  const reference = useCallback(() => doc(db, dbNodes.progress, uid, 'courses', courseId, 'practice', version),
     [uid, courseId, version]);
 
   useEffect(() => onSnapshot(reference(), snapshot => {

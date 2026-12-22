@@ -1,3 +1,4 @@
+import { dbNodes } from '../utils/firestoreSchema.js';
 import { useEffect, useRef, useState } from 'react';
 import { Bell, X } from 'lucide-react';
 import { collection, doc, onSnapshot, query, runTransaction, where } from 'firebase/firestore';
@@ -11,13 +12,13 @@ export default function NotificationBell({ uid, admin = false, courses, sales, w
   const [certificates, setCertificates] = useState([]);
   const [error, setError] = useState('');
   useEffect(() => {
-    const state = doc(db, 'notification_state', uid);
+    const state = doc(db, dbNodes.notifications, uid);
     const failed = () => setError('Some updates could not be loaded.');
     const list = (source, update) => onSnapshot(source, snapshot =>
       update(snapshot.docs.map(d => ({ ...d.data(), id: d.id }))), failed);
     const stops = [
       onSnapshot(state, snapshot => setSeen(snapshot.data()?.seen || []), failed),
-      list(query(collection(db, 'enrollments'), where('userId', '==', uid)), setEnrollments),
+      list(query(collection(db, dbNodes.enrollments), where('userId', '==', uid)), setEnrollments),
       list(collection(state, 'certificates'), setCertificates)
     ];
     return () => stops.forEach(stop => stop());
@@ -25,9 +26,11 @@ export default function NotificationBell({ uid, admin = false, courses, sales, w
   const events = notificationFeed({ admin, courses, sales, withdrawals, enrollments, certificates, tickets });
   const unread = events.filter(e => !seen.includes(e.key)).length;
   function mark(keys) {
-    const ref = doc(db, 'notification_state', uid);
+    if (keys.every(key => seen.includes(key))) return;
+    const ref = doc(db, dbNodes.notifications, uid);
     runTransaction(db, async tx => {
       const current = (await tx.get(ref)).data()?.seen || [];
+      if (keys.every(key => current.includes(key))) return;
       tx.set(ref, { seen: [...new Set([...keys, ...current])].slice(0, 100) });
     })
       .catch(() => setError('Read status could not be saved.'));

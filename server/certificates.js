@@ -1,3 +1,4 @@
+import { dbNodes } from '../src/utils/firestoreSchema.js';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { initializeApp } from 'firebase-admin/app';
@@ -23,7 +24,7 @@ export function certificateRoutes(db, verify) {
     try {
       const { id } = req.params;
       requireCheck(/^[a-f0-9-]{36}$/.test(id), 404, 'Certificate unavailable');
-      const record = (await db.collection('course_certificates').doc(id).get()).data();
+      const record = (await db.collection(dbNodes.certificates).doc(id).get()).data();
       requireCheck(record && !record.revoked, 404, 'Certificate unavailable');
       res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
       res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8">
@@ -49,11 +50,11 @@ export function certificateRoutes(db, verify) {
       const { uid } = identity;
       const { courseId, action } = req.params;
       requireCheck(/^[\w-]+$/.test(courseId), 400, 'Invalid course.');
-      const courseRef = db.collection('bharatam_courses').doc(courseId);
-      const examRef = db.collection('certificate_exams').doc(courseId);
-      const resultRef = db.collection('certificate_results').doc(uid).collection('courses').doc(courseId);
+      const courseRef = db.collection(dbNodes.courses).doc(courseId);
+      const examRef = db.collection(dbNodes.exams).doc(courseId);
+      const resultRef = db.collection(dbNodes.results).doc(uid).collection('courses').doc(courseId);
       const output = await db.runTransaction(async tx => {
-        const [profile, course, exam, prior] = await tx.getAll(db.collection('bharatam_users').doc(uid), courseRef, examRef, resultRef);
+        const [profile, course, exam, prior] = await tx.getAll(db.collection(dbNodes.users).doc(uid), courseRef, examRef, resultRef);
         const user = profile.data();
         const c = course.data();
         requireCheck(user && !user.isBlocked && c, 403, 'Access unavailable.');
@@ -73,8 +74,8 @@ export function certificateRoutes(db, verify) {
         requireCheck(['start', 'submit'].includes(action), 400, 'Invalid action.');
         const { enrollmentId, answers, version } = req.body || {};
         requireCheck(typeof enrollmentId === 'string' && /^[^/]+$/.test(enrollmentId), 400, 'Enrollment required.');
-        const [enrollment, progress] = await tx.getAll(db.collection('enrollments').doc(enrollmentId),
-          db.collection('learning_progress').doc(uid).collection('courses').doc(courseId));
+        const [enrollment, progress] = await tx.getAll(db.collection(dbNodes.enrollments).doc(enrollmentId),
+          db.collection(dbNodes.progress).doc(uid).collection('courses').doc(courseId));
         const row = enrollment.data();
         requireCheck(row?.userId === uid && (row.courseId || row.course_id) === courseId &&
           accessState(row, c) === 'Active', 403, 'Active enrollment required.');
@@ -100,10 +101,10 @@ export function certificateRoutes(db, verify) {
         if (certificateId) {
           const name = user.fullName || user.displayName || user.name;
           requireCheck(typeof name === 'string' && name.trim(), 409, 'Save your profile name first.');
-          tx.create(db.collection('course_certificates').doc(certificateId), {
+          tx.create(db.collection(dbNodes.certificates).doc(certificateId), {
             courseId, name, title: c.courseName || c.title || 'Course', issuedAt, revoked: false
           });
-          tx.create(db.collection('notification_state').doc(uid).collection('certificates').doc(certificateId), {
+          tx.create(db.collection(dbNodes.notifications).doc(uid).collection('certificates').doc(certificateId), {
             certificateId, title: c.courseName || c.title || 'Course', issuedAt
           });
         }

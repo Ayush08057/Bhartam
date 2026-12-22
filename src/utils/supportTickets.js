@@ -1,3 +1,4 @@
+import { dbNodes } from './firestoreSchema.js';
 import { collection, doc, onSnapshot, query, runTransaction, serverTimestamp, where } from 'firebase/firestore';
 
 function time(value) {
@@ -24,7 +25,7 @@ export function filterTickets(tickets, filter, search) {
 }
 
 export function watchSupport(db, uid, admin, receive, failed) {
-  const source = collection(db, 'bharatam_support_queries');
+  const source = collection(db, dbNodes.tickets);
   const scope = admin ? source : query(source, where('studentId', '==', uid));
   return onSnapshot(scope, snapshot => {
     const tickets = snapshot.docs.map(d => supportTicket(d.id, d.data({ serverTimestamps: 'estimate' })));
@@ -33,7 +34,7 @@ export function watchSupport(db, uid, admin, receive, failed) {
 }
 
 export async function changeTicket(db, ticket, action, reply = '', author = '') {
-  const ref = doc(db, 'bharatam_support_queries', ticket.id);
+  const ref = doc(db, dbNodes.tickets, ticket.id);
   return runTransaction(db, async tx => {
     const snap = await tx.get(ref);
     if (!snap.exists()) throw Error('This ticket is no longer available.');

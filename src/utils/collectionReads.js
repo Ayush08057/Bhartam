@@ -54,3 +54,14 @@ export async function readCourseBatches(courseIds, readBatch) {
   }
   return docs;
 }
+// Keep unchanged rows stable for the lifetime of one Firestore listener.
+export function mapSnapshotRows(map) {
+  const rows = new Map();
+  return snapshot => {
+    for (const change of snapshot.docChanges()) {
+      if (change.type === 'removed') rows.delete(change.doc.id);
+      else rows.set(change.doc.id, map(change.doc));
+    }
+    return snapshot.docs.map(doc => rows.get(doc.id));
+  };
+}

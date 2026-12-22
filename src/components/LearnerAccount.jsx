@@ -1,3 +1,4 @@
+import { dbNodes, saleSources, billingSources } from '../utils/firestoreSchema.js';
 import { useEffect, useState } from 'react';
 import { arrayRemove, arrayUnion, collection, doc, onSnapshot, or, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -10,14 +11,14 @@ function Materials({ courseId, uid, enrollmentId }) {
   const [files, setFiles] = useState({});
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState('');
-  const ref = doc(db, 'learning_progress', uid, 'courses', courseId);
+  const ref = doc(db, dbNodes.progress, uid, 'courses', courseId);
   function save(fields) {
     setError('');
     return setDoc(ref, { ...fields, enrollmentId, updatedAt: serverTimestamp() }, { merge: true })
       .catch(() => setError('Progress could not be saved. Check your connection and enrollment.'));
   }
   useEffect(() => {
-    const target = doc(db, 'learning_progress', uid, 'courses', courseId);
+    const target = doc(db, dbNodes.progress, uid, 'courses', courseId);
     let closed = false;
     let stop;
     setDoc(target, { enrollmentId, updatedAt: serverTimestamp() }, { merge: true }).then(() => {
@@ -35,7 +36,7 @@ function Materials({ courseId, uid, enrollmentId }) {
   useEffect(() => {
     if (!ready) return;
     const stops = ['videos', 'pdfs'].map(kind => {
-      const source = collection(db, 'bharatam_courses', courseId, kind);
+      const source = collection(db, dbNodes.courses, courseId, kind);
       const approved = or(where('approvalStatus', '==', 'approved'), where('status', '==', 'active'));
       return onSnapshot(query(source, approved), snapshot => {
         const rows = snapshot.docs.map(d => ({ ...d.data(), id: d.id }))
@@ -84,7 +85,7 @@ export default function LearnerAccount({ uid, courses, billing }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 10000);
-    const sources = billing ? ['enrollments', 'purchases', 'orders', 'payments'] : ['enrollments'];
+    const sources = billing ? saleSources : [dbNodes.enrollments];
     const stops = sources.map(name =>
       onSnapshot(query(collection(db, name), where('userId', '==', uid)), snapshot => {
         const rows = snapshot.docs.map(d => ({ ...d.data(), id: d.id }));
@@ -100,14 +101,14 @@ export default function LearnerAccount({ uid, courses, billing }) {
   if (history.enrollments === null) return <p>Enrollment records are unavailable. Please try again later.</p>;
   const groups = groupEnrollments(history.enrollments, courses, now);
   const purchases = new Map();
-  for (const source of ['purchases', 'payments', 'orders']) {
+  for (const source of billingSources) {
     for (const row of history[source] || []) {
       const ref = row.orderId || row.paymentId || row.transactionId || row.id;
       if (!purchases.has(ref)) purchases.set(ref, row);
     }
   }
   if (billing) {
-    const missing = ['orders', 'purchases', 'payments'].filter(name => history[name] === null);
+    const missing = billingSources.filter(name => history[name] === null);
     return <div className="space-y-3 break-words">
       {missing.length > 0 && <p>Unavailable records — {missing.join(', ')}</p>}
       {!purchases.size && !missing.length && <p>{Object.keys(history).length < 4 ? 'Loading payments…' : 'No payment records found.'}</p>}

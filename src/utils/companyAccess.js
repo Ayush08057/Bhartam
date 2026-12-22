@@ -1,9 +1,10 @@
+import { dbNodes } from './firestoreSchema.js';
 import { initializeApp, deleteApp } from 'firebase/app';
 import {
   connectAuthEmulator, createUserWithEmailAndPassword, deleteUser,
   initializeAuth, inMemoryPersistence
 } from 'firebase/auth';
-import { deleteField, doc, getDocFromServer, writeBatch } from 'firebase/firestore';
+import { deleteField, doc, getDocFromServer, runTransaction } from 'firebase/firestore';
 
 export function publicCompany(snapshot) {
   const company = { ...snapshot.data(), id: snapshot.id };
@@ -16,7 +17,7 @@ export async function recruiterProfile(auth, db, profile) {
   if (!identity?.email || identity.isAnonymous || profile.uid !== identity.uid ||
       typeof profile.companyId !== 'string' || !profile.companyId || profile.companyId.includes('/') || profile.isBlocked ||
       !['company', 'recruiter'].includes(profile.role)) throw new Error('Company access required');
-  const snapshot = await getDocFromServer(doc(db, 'bharatam_partner_companies', profile.companyId));
+  const snapshot = await getDocFromServer(doc(db, dbNodes.companies, profile.companyId));
   const company = publicCompany(snapshot);
   if (!snapshot.exists() || Object.hasOwn(snapshot.data(), 'password') || company.authUid !== identity.uid ||
       company.email?.toLowerCase() !== identity.email.toLowerCase() ||
@@ -30,34 +31,58 @@ export async function recruiterProfile(auth, db, profile) {
   };
 }
 
+function partnerError(message) {
+  throw Object.assign(new Error(message), { code: 'company/validation' });
+}
+
 // A secondary, in-memory Auth instance leaves the administrator signed in.
 export async function savePartner(auth, db, form, existing) {
-  const email = form.email.trim().toLowerCase();
-  const name = form.name.trim();
-  if (!email || !name) throw new Error('Company name and email are required.');
+  const email = form.email?.trim().toLowerCase();
+  const name = form.name?.trim();
+  if (!email || !name) partnerError('Company name and email are required.');
+  if (!existing?.authUid && (!form.password || form.password.length < 8)) {
+    partnerError('Use at least eight characters for the company password.');
+  }
+  await auth.authStateReady();
   const admin = auth.currentUser;
-  if (!admin || admin.isAnonymous) throw new Error('Administrator sign-in required');
-  const profile = (await getDocFromServer(doc(db, 'bharatam_users', admin.uid))).data();
+  if (!admin || admin.isAnonymous) partnerError('Sign in again as an administrator before saving this company.');
+  const profile = (await getDocFromServer(doc(db, dbNodes.users, admin.uid))).data();
   if (!profile || profile.isBlocked || auth.currentUser?.uid !== admin.uid ||
       !(['superadmin', 'super_admin'].includes(profile.role) || profile.isSuperAdmin === true)) {
-    throw new Error('Administrator access required');
+    partnerError('An active Super Admin account is required to save this company.');
   }
   const companyId = existing?.id || 'comp-' + crypto.randomUUID();
-  const ref = doc(db, 'bharatam_partner_companies', companyId);
+  const ref = doc(db, dbNodes.companies, companyId);
   const company = {
     ...form, email, name, id: companyId, website: form.website?.trim() || '',
-    updatedAt: new Date().toISOString(), status: form.status || 'Active'
+    updatedAt: new Date().toISOString()
   };
+  // Editing the contact details must not reactivate an inactive company.
+  if (!existing?.authUid && !existing?.status) company.status = form.status || 'Active';
   delete company.password;
   delete company.authUid;
-  const batch = writeBatch(db);
+  // Only the dedicated access controls may change an existing company's status.
+  if (existing) {
+    delete company.status;
+    delete company.isBlocked;
+  }
+  const stale = 'Company login details changed. Reopen the company before saving.';
   if (existing?.authUid) {
-    if (email !== existing.email.toLowerCase()) throw new Error('Linked login email cannot change here.');
-    batch.update(ref, { ...company, password: deleteField() });
-    await batch.commit();
+    if (email !== existing.email?.trim().toLowerCase()) partnerError('Linked login email cannot change here.');
+    const userRef = doc(db, dbNodes.users, existing.authUid);
+    await runTransaction(db, async tx => {
+      const current = (await tx.get(ref)).data();
+      const linked = (await tx.get(userRef)).data();
+      if (current?.authUid !== existing.authUid || current.email?.trim().toLowerCase() !== email ||
+          linked?.companyId !== companyId || linked.uid !== existing.authUid ||
+          !['company', 'recruiter'].includes(linked.role)) partnerError(stale);
+      tx.update(ref, { ...company, password: deleteField() });
+      if (current.name !== name && linked.fullName === current.name) {
+        tx.update(userRef, { fullName: name });
+      }
+    });
     return companyId;
   }
-  if (!form.password || form.password.length < 8) throw new Error('Use at least eight characters.');
   const secondary = initializeApp(auth.app.options, 'partner-' + crypto.randomUUID());
   try {
     const signup = initializeAuth(secondary, { persistence: inMemoryPersistence });
@@ -67,16 +92,26 @@ export async function savePartner(auth, db, form, existing) {
     }
     const { user } = await createUserWithEmailAndPassword(signup, email, form.password);
     const link = { ...company, authUid: user.uid };
-    if (existing) batch.update(ref, { ...link, password: deleteField() });
-    else batch.set(ref, link);
-    batch.set(doc(db, 'bharatam_users', user.uid), {
-      uid: user.uid, companyId, role: 'company', email, fullName: name, isBlocked: false
-    });
     try {
-      await batch.commit();
+      await runTransaction(db, async tx => {
+        if (auth.currentUser?.uid !== admin.uid) partnerError(stale);
+        const current = (await tx.get(ref)).data();
+        if (existing) {
+          if (!current || current.authUid) partnerError(stale);
+          if (!current.status) link.status = 'Active';
+          else delete link.status;
+          tx.update(ref, { ...link, password: deleteField() });
+        } else {
+          if (current) partnerError(stale);
+          tx.set(ref, link);
+        }
+        tx.set(doc(db, dbNodes.users, user.uid), {
+          uid: user.uid, companyId, role: 'company', email, fullName: name, isBlocked: false
+        });
+      });
       return companyId;
     } catch (error) {
-      if (['permission-denied', 'not-found', 'already-exists', 'invalid-argument'].includes(error.code)) {
+      if (['company/validation', 'permission-denied', 'not-found', 'already-exists', 'invalid-argument'].includes(error.code)) {
         await deleteUser(user);
       }
       throw error;

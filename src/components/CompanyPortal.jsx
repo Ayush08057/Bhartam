@@ -1,3 +1,5 @@
+import { dbNodes } from '../utils/firestoreSchema.js';
+import { mapSnapshotRows } from '../utils/collectionReads';
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { collection, doc, setDoc, updateDoc, query, where, onSnapshot } from 'firebase/firestore';
@@ -475,12 +477,13 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
 
   const [candidatesList, setCandidatesList] = useState([]);
   useEffect(() => {
-    const applications = query(collection(db, 'bharatam_job_applications'), where('companyId', '==', companyData.id));
+    const applications = query(collection(db, dbNodes.applications), where('companyId', '==', companyData.id));
+    const candidates = mapSnapshotRows(item => {
+      const candidate = item.data();
+      return { ...candidate, id: item.id, completedCourses: getStudentCompletedCourses(candidate) };
+    });
     return onSnapshot(applications, snapshot => {
-      setCandidatesList(snapshot.docs.map(item => {
-        const candidate = item.data();
-        return { ...candidate, id: item.id, completedCourses: getStudentCompletedCourses(candidate) };
-      }));
+      setCandidatesList(candidates(snapshot));
     }, error => {
       setCandidatesList([]);
       console.warn('Could not load company applications:', error.code);
@@ -505,7 +508,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
   // Update candidate stage in recruitment process
   const handleUpdateCandidateStage = async (candidateId, status, stageLabel) => {
     try {
-      await updateDoc(doc(db, 'bharatam_job_applications', candidateId), {
+      await updateDoc(doc(db, dbNodes.applications, candidateId), {
         status, currentStage: stageLabel || status
       });
       return true;
@@ -563,7 +566,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
       };
 
       try {
-        await setDoc(doc(db, "bharatam_job_applications", newApplicant.id), newApplicant);
+        await setDoc(doc(db, dbNodes.applications, newApplicant.id), newApplicant);
       } catch {
         alert('Could not save this application. Check company access and try again.');
         return;

@@ -4,7 +4,7 @@ export default function PhoneCode({ phone }) {
     <>
       {/* OTP */}
       <label className="font-semibold text-gray-700 block mb-2">
-        Enter OTP
+        {phone.resumed ? 'Enter the OTP already sent to this number' : 'Enter OTP'}
       </label>
 
       <input
@@ -34,7 +34,7 @@ export default function PhoneCode({ phone }) {
 
         {timer > 0 ? (
           <span className="text-sm text-orange-500 font-bold">
-            Resend in 00:{timer < 10 ? `0${timer}` : timer}
+            Resend in {String(Math.floor(timer / 60)).padStart(2, '0')}:{String(timer % 60).padStart(2, '0')}
           </span>
         ) : (
           <button

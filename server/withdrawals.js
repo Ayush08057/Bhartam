@@ -1,3 +1,4 @@
+import { dbNodes, saleSources } from '../src/utils/firestoreSchema.js';
 import express from 'express';
 import { createHash } from 'node:crypto';
 import { initializeApp } from 'firebase-admin/app';
@@ -5,7 +6,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { trainerHistory, trainerTransaction, trainerOverview } from '../src/utils/trainerOverview.js';
 
-const requests = 'bharatam_withdrawal_requests';
+const requests = dbNodes.withdrawals;
 function check(condition, message, status = 409) {
   if (!condition) throw Object.assign(new Error(message), { status });
 }
@@ -14,12 +15,12 @@ async function balance(db, tx, uid) {
   const read = async name => (await tx.get(db.collection(name).where('trainerId', '==', uid))).docs;
   const history = async name => (await read(name)).map(d => trainerTransaction(d.data(), name, d.id));
   let sales = [];
-  for (const source of ['purchases', 'payments', 'orders', 'enrollments']) {
+  for (const source of saleSources) {
     sales = await history(source);
     if (sales.length) break;
   }
   const [payouts, withdrawals, courses, settings] = await Promise.all([
-    history('payouts'), history(requests), read('bharatam_courses'), tx.get(db.doc('bharatam_settings/global'))
+    history(dbNodes.payouts), history(requests), read(dbNodes.courses), tx.get(db.collection(dbNodes.settings).doc('global'))
   ]);
   const rate = settings.data()?.commissionRate;
   return trainerOverview(trainerHistory(sales, payouts, withdrawals),
@@ -42,7 +43,7 @@ export function withdrawalRoutes(db, verify) {
         /^[\w-]{1,128}$/.test(id), 'Invalid withdrawal request.', 400);
       const ref = db.collection(requests).doc(id);
       await db.runTransaction(async tx => {
-        const [actor, current] = await tx.getAll(db.collection('bharatam_users').doc(uid), ref);
+        const [actor, current] = await tx.getAll(db.collection(dbNodes.users).doc(uid), ref);
         const user = actor.data();
         const row = current.data();
         const admin = user?.isSuperAdmin === true || ['superadmin', 'super_admin'].includes(user?.role);
@@ -60,7 +61,7 @@ export function withdrawalRoutes(db, verify) {
         check(Number.isFinite(amount) && amount > 0 && Number.isSafeInteger(Math.round(amount * 100)) &&
           Math.round(amount * 100) / 100 === amount, 'Enter a positive amount with at most two decimal places.', 400);
         const trainerId = creating ? uid : row.trainerId;
-        const wallet = db.collection('trainer_wallets').doc(trainerId);
+        const wallet = db.collection(dbNodes.wallets).doc(trainerId);
         // Serialize reservations across tabs and devices, including the first request.
         const saved = (await tx.get(wallet)).data();
         const totals = await balance(db, tx, trainerId);
@@ -83,11 +84,11 @@ export function withdrawalRoutes(db, verify) {
         check(amount === Number(row.amount), 'Payment must match the requested amount.');
         check(/^[A-Z0-9_-]{1,100}$/.test(utrId), 'Enter a valid transfer reference.', 400);
         check(!proofUrl || (typeof proofUrl === 'string' && proofUrl.startsWith('https://')), 'Invalid proof URL.', 400);
-        const reference = db.collection('withdrawal_references').doc(createHash('sha256').update(utrId).digest('hex'));
+        const reference = db.collection(dbNodes.withdrawalReferences).doc(createHash('sha256').update(utrId).digest('hex'));
         check(!(await tx.get(reference)).exists, 'This transfer reference has already been used.');
         tx.create(reference, { requestId: id });
         tx.update(ref, { status: 'approved', approvedAt: timestamp, approvedBy: name, approvedByUid: uid, paidAmount: amount, utrId, proofUrl });
-        tx.create(db.collection('payouts').doc(id), {
+        tx.create(db.collection(dbNodes.payouts).doc(id), {
           trainerId, withdrawalRequestId: id, status: 'paid', amount, utrId, createdAt: timestamp,
           method: row.method || (row.upiId && !row.bankAccount ? 'upi' : 'bank')
         });

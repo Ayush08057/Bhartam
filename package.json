@@ -4,9 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "test": "node --test tests/collectionReads.test.js tests/startup.test.js tests/portalSession.test.js tests/adminOverview.test.js tests/trainerOverview.test.js tests/courseAccess.test.js tests/notifications.test.js",
-    "test:firebase": "firebase emulators:exec --config firebase.test.json --project demo-bharatam --only auth,firestore \"node --test --test-concurrency=1 tests/firebase.emulator.test.js server/payments.test.js server/certificates.test.js server/withdrawals.test.js\"",
+    "test": "node --test tests/collectionReads.test.js tests/startup.test.js tests/portalSession.test.js tests/adminOverview.test.js tests/trainerOverview.test.js tests/courseAccess.test.js tests/notifications.test.js tests/creationImages.test.js tests/bunnyStorage.test.js",
+    "test:firebase": "firebase emulators:exec --config firebase.test.json --project demo-bharatam --only auth,firestore \"node --test --test-concurrency=1 tests/firebase.emulator.test.js server/payments.test.js server/certificates.test.js server/withdrawals.test.js server/trainerOtp.test.js\"",
     "test:baseline": "npm test && npm run test:firebase",
+    "check:services": "node server/checkServices.js",
     "dev:client": "vite",
     "dev:server": "npm start --prefix server",
     "dev": "concurrently \"npm run dev:client\" \"npm run dev:server\"",
