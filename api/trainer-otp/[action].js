@@ -31,6 +31,10 @@ export default async function handler(req, res) {
       !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) {
     return res.status(403).json({ code: 'trainer/otp-origin' });
   }
+  // Opt in only after private storage has been approved and verified.
+  if (process.env.TRAINER_SMS_ENABLED !== 'true') {
+    return res.status(503).json({ code: 'trainer/otp-paused' });
+  }
   try {
     login ??= setup();
     const result = await login(req.query.action, req.body ?? {});

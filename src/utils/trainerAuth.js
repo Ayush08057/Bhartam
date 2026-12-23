@@ -10,6 +10,7 @@ const messages = {
   'trainer/access': 'This account cannot use trainer login. Please contact your administrator.',
   'trainer/link-required': 'An existing profile needs to be linked by your administrator before you can sign in.',
   'trainer/otp-config': 'Phone verification is not configured on the server. Contact your administrator.',
+  'trainer/otp-paused': 'SMS verification for this trainer is currently paused. Contact your administrator.',
   'trainer/otp-identity': 'The sign-in service is unavailable. Ask your administrator to check Firebase Admin access.',
   'trainer/otp-origin': 'This website is not authorized for phone verification.',
   'trainer/otp-service': 'The phone login service is unavailable. Please try again later.',
