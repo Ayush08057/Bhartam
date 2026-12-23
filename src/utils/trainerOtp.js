@@ -31,7 +31,7 @@ export async function requestTrainerOtp(auth, phone, purpose, resend = false) {
   if (!challengeId) throw Object.assign(new Error(), { code: 'trainer/otp-service' });
   try { sessionStorage.setItem(key, challengeId); } catch { /* Keep the in-memory form usable. */ }
   return {
-    resendSeconds, resumed,
+    resendSeconds, resumed, serverOtp: true,
     async confirm(code) {
       const { token } = await post('verify', { challengeId, code });
       try {

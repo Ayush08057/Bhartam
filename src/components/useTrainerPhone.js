@@ -39,13 +39,14 @@ export function useTrainerPhone(phone, onSuccess, registrationName) {
 
   function resetPhone() {
     if (pending.current) return;
-    if (challenge && import.meta.env.VITE_TRAINER_OTP_PROVIDER === 'mobicomm') setWaitingNumber('');
+    if (challenge?.serverOtp) setWaitingNumber('');
     setOtp('');
     setChallenge(null);
   }
 
   async function requestCode(number, resend) {
-    if (import.meta.env.VITE_TRAINER_OTP_PROVIDER === 'mobicomm') {
+    if (import.meta.env.VITE_TRAINER_OTP_PROVIDER === 'mobicomm' ||
+        (registrationName === undefined && await usesPilotSms(number))) {
       return requestTrainerOtp(auth, number, registrationName === undefined ? 'login' : 'signup', resend);
     }
     const widget = new RecaptchaVerifier(auth, captchaId, { size: 'invisible' });
@@ -92,4 +93,12 @@ export function useTrainerPhone(phone, onSuccess, registrationName) {
   }
 
   return { captchaId, busy, otp, setOtp, timer, retryLabel, resumed: challenge?.resumed, showOtp: !!challenge, resetPhone, submitPhone };
+}
+
+// Routing only. The server independently checks the number and Firebase identity.
+async function usesPilotSms(number) {
+  const target = import.meta.env.VITE_TRAINER_SMS_DIGEST;
+  if (!target || !globalThis.crypto?.subtle) return false;
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(number));
+  return Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('') === target;
 }
