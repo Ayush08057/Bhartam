@@ -23,6 +23,9 @@ const messages = {
   'auth/network-request-failed': 'Check your connection and try again.',
   'auth/quota-exceeded': 'SMS delivery is temporarily unavailable. Please try later.',
   'auth/captcha-check-failed': 'Phone verification failed. Refresh the page and try again.',
+  'auth/unauthorized-domain': 'This website needs authorization in Firebase Authentication.',
+  'auth/billing-not-enabled': 'SMS billing is unavailable. Contact the administrator.',
+  'auth/operation-not-allowed': 'Phone sign-in is unavailable. Contact the administrator.',
   'permission-denied': 'Unable to access your trainer profile. Contact your administrator.',
   unavailable: 'Unable to reach the account service. Check your connection and try again.'
 };
@@ -36,6 +39,7 @@ export function phoneError(error) {
 }
 
 export function indianPhone(number) {
+  if (number === '9999999999') fail('trainer/app-only');
   if (!/^[6-9]\d{9}$/.test(number)) fail('trainer/phone');
   return '+91' + number;
 }
@@ -44,6 +48,7 @@ function requirePhone(identity) {
   if (!identity?.uid || identity.isAnonymous || !/^\+91[6-9]\d{9}$/.test(identity.phoneNumber)) {
     fail('trainer/access');
   }
+  if (identity.phoneNumber === '+919999999999') fail('trainer/app-only');
   return identity.phoneNumber.slice(3);
 }
 
@@ -54,7 +59,9 @@ function trainerFrom(snapshot, identity) {
   const role = String(data.role).trim().toLowerCase();
   if (['student', 'learner'].includes(role)) fail('trainer/app-only');
   if (snapshot.id !== identity.uid || (data.uid && data.uid !== identity.uid) ||
-      data.isBlocked || data.isSuperAdmin || !['trainer', 'staff'].includes(role) ||
+      data.isBlocked || data.blocked === true || data.isSuperAdmin || !['trainer', 'staff'].includes(role) ||
+      data.registrationCompleted === false || data.profileCompleted === false ||
+      ['inactive', 'blocked', 'suspended'].includes(String(data.status).trim().toLowerCase()) ||
       ![phone, identity.phoneNumber].includes(String(data.phoneNumber))) fail('trainer/access');
   return { ...data, uid: identity.uid, role, fullName: data.fullName || data.name };
 }

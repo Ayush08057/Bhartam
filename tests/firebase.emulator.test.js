@@ -571,6 +571,7 @@ test('local accounts, course ownership, admin read and logout', { timeout: 90000
 
   await t.test('phone registration, repeat signup, login and blocked account', async () => {
     const origin = 'http://127.0.0.1:19099';
+    assert.throws(() => indianPhone('9999999999'), { code: 'trainer/app-only' });
     const number = indianPhone('9000000051');
     async function requestCode() {
       const response = await fetch(origin + '/identitytoolkit.googleapis.com/v1/accounts:sendVerificationCode?key=demo-only', {

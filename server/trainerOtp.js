@@ -43,6 +43,7 @@ export async function sendMobiComm({ username, key, sender }, phone, code, send 
 // The UID always comes from Firebase Auth. A Firestore phone match alone never grants access.
 export function trainerTokenIssuer(auth, db) {
   return async (phone, purpose) => {
+    if (phone === '+919999999999') fail('trainer/app-only', 403);
     const profiles = db.collection(dbNodes.users);
     const local = phone.slice(3);
     let account;
@@ -62,7 +63,9 @@ export function trainerTokenIssuer(auth, db) {
       if (['student', 'learner'].includes(String(data.role).trim().toLowerCase())) {
         fail('trainer/app-only', 403);
       }
-      if (data.isBlocked || data.isSuperAdmin || (data.uid && data.uid !== account.uid) ||
+      if (data.isBlocked || data.blocked === true || data.isSuperAdmin || (data.uid && data.uid !== account.uid) ||
+          data.registrationCompleted === false || data.profileCompleted === false ||
+          ['inactive', 'blocked', 'suspended'].includes(String(data.status).trim().toLowerCase()) ||
           !['trainer', 'staff'].includes(String(data.role).trim().toLowerCase()) ||
           ![phone, local].includes(String(data.phoneNumber))) fail('trainer/access', 403);
     } else {
@@ -121,6 +124,7 @@ export function trainerOtpRoutes({ deliver, issue, origin, checkIdentity, studen
       if (typeof phone !== 'string' || !phonePattern.test(phone) ||
           (studentChat ? typeof purpose !== 'string' || !/^[\w-]{1,128}$/.test(purpose)
             : !['login', 'signup'].includes(purpose))) fail('trainer/phone');
+      if (!studentChat && phone === '+919999999999') fail('trainer/app-only', 403);
       const time = now();
       while (sends.length && time - sends[0].time >= 60 * minute) sends.shift();
       for (const [id, entry] of challenges) if (entry.expires <= time) challenges.delete(id);
