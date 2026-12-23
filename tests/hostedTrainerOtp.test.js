@@ -56,7 +56,7 @@ test('expiry, replacement and attempt limits prevent reuse', async () => {
 test('unprotected storage stops before reading or writing any challenge', async () => {
   for (const rules of [{ '.read': true }, { '.write': true }, { '$id': {} }, { privateTrainerOtp: {} }]) {
     const store = privateStore({ getAccessToken: async () => ({}) }, async url => {
-      assert.ok(url.endsWith('/.settings/rules.json'));
+      assert.ok(url.endsWith('/.settings/rules.json?format=strict'));
       return Response.json({ rules });
     });
     await assert.rejects(store(() => assert.fail()), /Private storage required/);

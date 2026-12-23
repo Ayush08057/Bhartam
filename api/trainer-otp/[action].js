@@ -38,8 +38,10 @@ export default async function handler(req, res) {
   } catch (error) {
     if (error.publicCode) return res.status(error.status).json({ code: error.publicCode });
     const known = ['Cannot confirm database privacy', 'Private storage required', 'Storage unavailable', 'Concurrent requests'];
+    const reason = error.cause?.code || error.code || error.name;
     console.error('Trainer OTP failure', known.includes(error.message) ? error.message :
-      (login ? 'Provider unavailable' : 'Configuration unavailable'));
+      (login ? 'Provider unavailable' : 'Configuration unavailable'),
+      /^[a-zA-Z_/-]{2,40}$/.test(reason) ? reason : 'unknown');
     return res.status(503).json({ code: login ? 'trainer/otp-service' : 'trainer/otp-config' });
   }
 }

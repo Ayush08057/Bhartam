@@ -11,7 +11,8 @@ export function privateStore(credential, transport = fetch) {
       method, body, redirect: 'error', signal: AbortSignal.timeout(4500),
       headers: { Authorization: 'Bearer ' + access_token, ...extra }
     });
-    const settings = await call('/.settings/rules.json');
+    // The default rules export may contain comments. Request strict JSON.
+    const settings = await call('/.settings/rules.json?format=strict');
     if (!settings.ok) throw Error('Cannot confirm database privacy');
     const { rules } = await settings.json();
     if (!rules || rules['.read'] || rules['.write'] || rules[key] ||
