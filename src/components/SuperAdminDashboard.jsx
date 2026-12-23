@@ -1,3 +1,5 @@
+import { useWebinars } from './useWebinars';
+import { legacyWebinars, sharedWebinars, recordingService, sharedSession, seatPatch, webinarToday, recordingLink, checkRecording } from '../utils/webinars';
 import { dbNodes } from '../utils/firestoreSchema.js';
 import { starterCategories } from '../utils/courseCategories';
 import { courseUpload, readCourseMedia, removeCourseFile } from '../utils/courseMedia';
@@ -6,7 +8,7 @@ import { withdrawalAction } from '../utils/withdrawals';
 import NotificationBell from './NotificationBell';
 import { materialStatus, needsReview, reviewPrice, reviewSummary, saveReview, validCommission } from '../utils/courseReview';
 import CourseCertificate from './CourseCertificate';
-import { Fragment, useState, useEffect, useMemo } from 'react';
+import { Fragment, useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard,
@@ -131,6 +133,34 @@ function useSectionRows(enabled, name, setRows, map = readRow, newestFirst = fal
   }, [enabled, name, setRows, map, newestFirst]);
 }
 
+const emptyWebinar = () => ({
+    title: '',
+    subtitle: '',
+    description: '',
+    speakerName: 'Admin Host',
+    speakerRole: 'Lead Instructor',
+    language: 'English',
+    difficulty: 'Intermediate',
+    isFree: true,
+    price: 0,
+    totalSeats: 300,
+    enrolledSeats: 0,
+    launchDate: webinarToday(),
+    startTime: '3:43 PM',
+    endTime: '5:43 PM',
+    streamService: 'In-App Stream (Bunny.net)',
+    joinUrl: '',
+    meetingId: '',
+    passcode: '',
+    enableRecording: true,
+    autoSeatConfirm: true,
+    creatorType: 'Admin Team',
+    duration: '2.0 Hours',
+    status: 'UPCOMING',
+    hostConsoleUrl: '',
+    bannerUrl: ''
+  });
+
 export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, tickets }) {
   const [activeTab, setActiveTab] = useState('overview');
   const [approvalTab, setApprovalTab] = useState('all'); // all, pending, approved_courses
@@ -179,48 +209,23 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
   // Webinars state matching user mobile screenshot
   const defaultWebinarBanner = 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?q=80&w=1200&auto=format&fit=crop';
-  const [webinarsList, setWebinarsList] = useState([]);
+  const savingWebinar = useRef(false);
   const [isAddWebinarOpen, setIsAddWebinarOpen] = useState(false);
+  const { rows: webinarsList, error: webinarLoadError } = useWebinars(activeTab === 'webinars' || isAddWebinarOpen);
   const [webinarStatusFilter, setWebinarStatusFilter] = useState('all'); // 'all', 'live', 'upcoming', 'ended'
   const [webinarCreatorFilter, setWebinarCreatorFilter] = useState('all'); // 'all', 'admin', 'trainer'
   const [webinarSearchQuery, setWebinarSearchQuery] = useState('');
   const [activeWebinarMenuId, setActiveWebinarMenuId] = useState(null);
   const [viewRegistrationsWebinarSnapshot, setViewRegistrationsWebinar] = useState(null);
-  const viewRegistrationsWebinar = viewRegistrationsWebinarSnapshot && (webinarsList.find(w => w.id === viewRegistrationsWebinarSnapshot.id) ?? viewRegistrationsWebinarSnapshot);
+  const viewRegistrationsWebinar = viewRegistrationsWebinarSnapshot && webinarsList.find(w => w.key === viewRegistrationsWebinarSnapshot.key);
   const [viewAnalyticsWebinarSnapshot, setViewAnalyticsWebinar] = useState(null);
-  const viewAnalyticsWebinar = viewAnalyticsWebinarSnapshot && (webinarsList.find(w => w.id === viewAnalyticsWebinarSnapshot.id) ?? viewAnalyticsWebinarSnapshot);
+  const viewAnalyticsWebinar = viewAnalyticsWebinarSnapshot && webinarsList.find(w => w.key === viewAnalyticsWebinarSnapshot.key);
   const [selectedWebinarDetailSnapshot, setSelectedWebinarDetail] = useState(null);
-  const selectedWebinarDetail = selectedWebinarDetailSnapshot && (webinarsList.find(w => w.id === selectedWebinarDetailSnapshot.id) ?? selectedWebinarDetailSnapshot);
+  const selectedWebinarDetail = selectedWebinarDetailSnapshot && webinarsList.find(w => w.key === selectedWebinarDetailSnapshot.key);
   const [webinarDetailTab, setWebinarDetailTab] = useState('Overview'); // 'Overview', 'Agenda', 'Access', 'Stats'
   const [isWebinarStarred, setIsWebinarStarred] = useState(false);
   const [webinarStep, setWebinarStep] = useState(1);
-  const [newWebinar, setNewWebinar] = useState({
-    title: '',
-    subtitle: '',
-    description: '',
-    speakerName: 'Admin Host',
-    speakerRole: 'Lead Instructor',
-    language: 'English',
-    difficulty: 'Intermediate',
-    isFree: true,
-    price: 0,
-    totalSeats: 300,
-    enrolledSeats: 0,
-    launchDate: 'Thursday, 05 November 2026',
-    startTime: '3:43 PM',
-    endTime: '5:43 PM',
-    streamService: 'In-App Stream (Bunny.net)',
-    joinUrl: '',
-    meetingId: '',
-    passcode: '',
-    enableRecording: true,
-    autoSeatConfirm: true,
-    creatorType: 'Admin Team',
-    duration: '2.0 Hours',
-    status: 'LIVE',
-    hostConsoleUrl: '',
-    bannerUrl: ''
-  });
+  const [newWebinar, setNewWebinar] = useState(emptyWebinar);
 
   // Date Picker and Clock Dial State for Webinar Form
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
@@ -542,7 +547,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   useSectionRows(activeTab === 'trainer_wallet', dbNodes.wallets, setTrainerWalletsList);
   useSectionRows(activeTab === 'support', dbNodes.faqs, setSupportFaqs);
   useSectionRows(activeTab === 'reviews', dbNodes.reviews, setReviewsList, readRow, true);
-  useSectionRows(activeTab === 'webinars' || isAddWebinarOpen, dbNodes.webinars, setWebinarsList);
+
   useSectionRows(activeTab === 'subscription' || isAddSubscriptionOpen, dbNodes.subscriptions, setSubscriptionsList);
   useSectionRows(isAddGuidanceOpen, dbNodes.guidance, setCareerGuidanceList);
   useSectionRows(careerOpen || isAddCompanyOpen, dbNodes.companies, setCompaniesList, publicCompany);
@@ -3084,8 +3089,24 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     }
   };
 
+  const prepareLegacyWebinar = webinar => {
+    setNewWebinar({
+      ...emptyWebinar(), ...webinar, legacyId: webinar.id, launchDate: webinar.launchDate || webinarToday(),
+      joinUrl: webinar.joinUrl || '', title: webinar.title || '',
+      duration: webinar.duration || '', speakerName: webinar.speakerName || '',
+      speakerRole: webinar.speakerRole || '', totalSeats: webinar.totalSeats || 300
+    });
+    setWebinarStep(1);
+    setIsAddWebinarOpen(true);
+  };
+
   const handleAddWebinar = async (e, isQuickPublish = false) => {
     e?.preventDefault?.();
+    if (savingWebinar.current) return;
+    if (isQuickPublish && !newWebinar.joinUrl?.trim()) {
+      setWebinarStep(2);
+      return alert('Choose a meeting or recording link before publishing.');
+    }
     const finalTitle = newWebinar.title?.trim() || 'New Webinar Session';
     const timeFormatted = newWebinar.timeStr || (newWebinar.startTime && newWebinar.endTime ? `${newWebinar.startTime} - ${newWebinar.endTime}` : (newWebinar.startTime || '3:43 PM - 5:43 PM'));
     const finalDateStr = newWebinar.launchDate || newWebinar.dateStr || new Date().toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
@@ -3119,42 +3140,44 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       bannerUrl: newWebinar.bannerUrl?.trim() || defaultWebinarBanner,
       createdAt: new Date().toISOString()
     };
+    if (!auth.currentUser) return alert('Please sign in again.');
+    savingWebinar.current = true;
+    let session;
     try {
-      const docRef = await addDoc(collection(db, dbNodes.webinars), item);
-      setWebinarsList(prev => [{ id: docRef.id, ...item }, ...prev.filter(w => w.id !== docRef.id)]);
-      alert(isQuickPublish ? "Webinar Quick-Published successfully!" : "Webinar published successfully!");
-    } catch (err) {
-      console.warn("Firestore save failed, saved locally:", err);
-      setWebinarsList(prev => [{ id: `web-${Date.now()}`, ...item }, ...prev]);
-      alert(isQuickPublish ? "Webinar Quick-Published successfully!" : "Webinar published successfully!");
+      if (item.streamService === recordingService) {
+        const url = recordingLink(item.joinUrl);
+        if (!url) throw new Error('Use an MP4 from https://bhartam.vercel.app/webinar-samples/');
+        item.recordingMinutes = await checkRecording(url);
+      }
+      session = sharedSession(item, auth.currentUser.uid);
+    } catch (error) {
+      savingWebinar.current = false;
+      return alert(error.message);
     }
-    setNewWebinar({
-      title: '',
-      subtitle: '',
-      description: '',
-      speakerName: 'Admin Host',
-      speakerRole: 'Lead Instructor',
-      language: 'English',
-      difficulty: 'Intermediate',
-      isFree: true,
-      price: 0,
-      totalSeats: 300,
-      enrolledSeats: 0,
-      launchDate: 'Thursday, 05 November 2026',
-      startTime: '3:43 PM',
-      endTime: '5:43 PM',
-      streamService: 'In-App Stream (Bunny.net)',
-      joinUrl: '',
-      meetingId: '',
-      passcode: '',
-      enableRecording: true,
-      autoSeatConfirm: true,
-      creatorType: 'Admin Team',
-      duration: '2.0 Hours',
-      status: 'LIVE',
-      hostConsoleUrl: '',
-      bannerUrl: ''
-    });
+    try {
+      const ref = doc(collection(db, sharedWebinars));
+      const target = session.recordingUrl ? doc(db, sharedWebinars, 'sample-replay-' + ref.id) : ref;
+      if (newWebinar.legacyId) {
+        const original = doc(db, legacyWebinars, newWebinar.legacyId);
+        await runTransaction(db, async tx => {
+          const previous = await tx.get(original);
+          if (!previous.exists() || previous.data().publishedWebinarId) throw new Error();
+          const count = Number(previous.data().enrolledSeats || 0);
+          if (count > session.maxSeats) throw new Error();
+          tx.set(target, { ...session, totalRegistrations: count, remainingSeats: session.maxSeats - count });
+          tx.update(original, { publishedWebinarId: target.id });
+        });
+        setSelectedWebinarDetail(null);
+      } else {
+        await setDoc(target, session);
+      }
+      alert(isQuickPublish ? 'Webinar Quick-Published successfully!' : 'Webinar published successfully!');
+    } catch {
+      return alert('Webinar could not be published. Your entries are still here. Please retry.');
+    } finally {
+      savingWebinar.current = false;
+    }
+    setNewWebinar(emptyWebinar());
     setWebinarStep(1);
     setIsAddWebinarOpen(false);
   };
@@ -3194,42 +3217,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       bannerUrl: newWebinar.bannerUrl?.trim() || defaultWebinarBanner,
       createdAt: new Date().toISOString()
     };
+    if (savingWebinar.current) return;
+    savingWebinar.current = true;
     try {
-      const docRef = await addDoc(collection(db, dbNodes.webinars), item);
-      setWebinarsList(prev => [{ id: docRef.id, ...item }, ...prev.filter(w => w.id !== docRef.id)]);
-      alert("Webinar saved as draft successfully!");
-    } catch (err) {
-      console.warn("Firestore save failed, saved locally:", err);
-      setWebinarsList(prev => [{ id: `web-${Date.now()}`, ...item }, ...prev]);
-      alert("Webinar saved as draft successfully!");
+      await addDoc(collection(db, legacyWebinars), item);
+      alert('Webinar saved as draft successfully!');
+    } catch {
+      return alert('Draft could not be saved. Please retry.');
+    } finally {
+      savingWebinar.current = false;
     }
-    setNewWebinar({
-      title: '',
-      subtitle: '',
-      description: '',
-      speakerName: 'Admin Host',
-      speakerRole: 'Lead Instructor',
-      language: 'English',
-      difficulty: 'Intermediate',
-      isFree: true,
-      price: 0,
-      totalSeats: 300,
-      enrolledSeats: 0,
-      launchDate: 'Thursday, 05 November 2026',
-      startTime: '3:43 PM',
-      endTime: '5:43 PM',
-      streamService: 'In-App Stream (Bunny.net)',
-      joinUrl: '',
-      meetingId: '',
-      passcode: '',
-      enableRecording: true,
-      autoSeatConfirm: true,
-      creatorType: 'Admin Team',
-      duration: '2.0 Hours',
-      status: 'LIVE',
-      hostConsoleUrl: '',
-      bannerUrl: ''
-    });
+    setNewWebinar(emptyWebinar());
     setWebinarStep(1);
     setIsAddWebinarOpen(false);
   };
@@ -3289,13 +3287,21 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   };
 
   const handleGoToLive = (webinar) => {
-    const targetUrl = webinar.joinUrl || webinar.hostConsoleUrl || 'https://video.bunnycdn.com';
+    if (webinar.recording) {
+      setSelectedWebinarDetail(webinar);
+      setActiveWebinarMenuId(null);
+      document.getElementById('webinar-recording')?.scrollIntoView({ block: 'center' });
+      return;
+    }
+    const targetUrl = webinar.hostConsoleUrl || webinar.joinUrl;
+    if (!targetUrl) return alert('This webinar has no valid meeting link.');
     window.open(targetUrl, '_blank', 'noopener,noreferrer');
     setActiveWebinarMenuId(null);
   };
 
   const handleCopyMeetingLink = (webinar) => {
-    const link = webinar.joinUrl || webinar.hostConsoleUrl || `${window.location.origin}/webinar/${webinar.id}`;
+    const link = webinar.joinUrl || webinar.hostConsoleUrl;
+    if (!link) return alert('This webinar has no valid meeting link.');
     if (navigator?.clipboard?.writeText) {
       navigator.clipboard.writeText(link).then(() => {
         alert("Meeting link copied to clipboard:\n" + link);
@@ -3308,25 +3314,29 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     setActiveWebinarMenuId(null);
   };
 
-  const handleToggleWebinarStatus = async (id, currentStatus) => {
-    const nextStatus = currentStatus === 'LIVE' ? 'ENDED' : (currentStatus === 'ENDED' ? 'UPCOMING' : 'LIVE');
+  const updateSeats = async webinar => {
+    const input = prompt('Update Total Seats for "' + webinar.title + '":', webinar.totalSeats ?? 500);
+    if (input === null) return;
+    const ref = doc(db, webinar.source, webinar.id);
     try {
-      await updateDoc(doc(db, dbNodes.webinars, id), { status: nextStatus });
-    } catch (err) {
-      console.warn("Firestore update status failed:", err);
+      await runTransaction(db, async tx => {
+        const current = await tx.get(ref);
+        if (!current.exists()) throw new Error();
+        tx.update(ref, seatPatch(webinar.source, current.data(), Number(input)));
+      });
+    } catch {
+      alert('Could not update seats. Check the capacity and current registrations.');
     }
-    setWebinarsList(prev => prev.map(w => w.id === id ? { ...w, status: nextStatus } : w));
     setActiveWebinarMenuId(null);
   };
 
-  const handleDeleteWebinar = async (id) => {
-    if (!confirm("Are you sure you want to delete this webinar?")) return;
+  const handleDeleteWebinar = async webinar => {
+    if (!confirm('Are you sure you want to delete this webinar?')) return;
     try {
-      await deleteDoc(doc(db, dbNodes.webinars, id));
-    } catch (err) {
-      console.warn("Firestore delete failed:", err);
+      await deleteDoc(doc(db, webinar.source, webinar.id));
+    } catch {
+      alert('Could not delete the webinar. Please retry.');
     }
-    setWebinarsList(prev => prev.filter(w => w.id !== id));
     setActiveWebinarMenuId(null);
   };
 
@@ -6706,7 +6716,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-black uppercase tracking-wider bg-amber-500 text-white shadow-md">
-                                UPCOMING
+                                {selectedWebinarDetail.status}
                               </span>
                             )}
                           </div>
@@ -6723,13 +6733,24 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                       {/* ENTER HOST LIVE STUDIO Main Button */}
                       <div className="p-4 sm:p-5 pb-2 bg-white">
-                        <button
+                        {selectedWebinarDetail.source === legacyWebinars && (
+                          <button type="button" onClick={() => prepareLegacyWebinar(selectedWebinarDetail)}
+                            className="w-full py-3 mb-2 rounded-xl bg-orange-500 text-white font-bold">
+                            Review and publish to students
+                          </button>
+                        )}
+                        {selectedWebinarDetail.recording ? (
+                          <video key={selectedWebinarDetail.recording} id="webinar-recording"
+                            aria-label={selectedWebinarDetail.title} controls playsInline preload="metadata"
+                            className="w-full aspect-video rounded-2xl bg-black"
+                            poster={selectedWebinarDetail.bannerUrl} src={selectedWebinarDetail.recording} />
+                        ) : selectedWebinarDetail.hostConsoleUrl && <button
                           onClick={() => handleGoToLive(selectedWebinarDetail)}
                           className="w-full py-4 px-6 bg-[#ef4444] hover:bg-red-600 active:scale-[0.99] text-white rounded-2xl font-black text-sm sm:text-base tracking-wider flex items-center justify-center gap-3 shadow-xl shadow-red-500/25 transition-all cursor-pointer uppercase group"
                         >
                           <Video className="w-5 h-5 fill-white stroke-none group-hover:scale-110 transition-transform" />
                           <span>ENTER HOST LIVE STUDIO</span>
-                        </button>
+                        </button>}
                       </div>
 
                       {/* Tabs Bar */}
@@ -6769,7 +6790,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 About Webinar
                               </h4>
                               <p className="text-sm font-medium text-slate-700 leading-relaxed whitespace-pre-line">
-                                {selectedWebinarDetail.description || selectedWebinarDetail.subtitle || 'Learn practical problem-solving frameworks, real exam question walkthroughs, speed arithmetic methods, and direct interactive doubts resolution in this comprehensive live session.'}
+                                {selectedWebinarDetail.description || selectedWebinarDetail.subtitle || 'No description added.'}
                               </p>
                             </div>
 
@@ -6812,19 +6833,19 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 <div className="p-3.5 bg-white rounded-xl border border-slate-200/80">
                                   <span className="text-[11px] font-bold text-slate-400 block mb-0.5">Session Date</span>
                                   <span className="text-sm font-black text-slate-900">
-                                    {selectedWebinarDetail.dateStr || selectedWebinarDetail.launchDate || 'Thursday, 05 November 2026'}
+                                    {selectedWebinarDetail.dateStr || selectedWebinarDetail.launchDate || 'Unscheduled'}
                                   </span>
                                 </div>
                                 <div className="p-3.5 bg-white rounded-xl border border-slate-200/80">
                                   <span className="text-[11px] font-bold text-slate-400 block mb-0.5">Session Window</span>
                                   <span className="text-sm font-black text-slate-900">
-                                    {selectedWebinarDetail.timeStr || (selectedWebinarDetail.startTime ? `${selectedWebinarDetail.startTime} - ${selectedWebinarDetail.endTime}` : '3:43 PM - 5:43 PM')}
+                                    {selectedWebinarDetail.timeStr || 'Time not set'}
                                   </span>
                                 </div>
                                 <div className="p-3.5 bg-white rounded-xl border border-slate-200/80">
                                   <span className="text-[11px] font-bold text-slate-400 block mb-0.5">Duration</span>
                                   <span className="text-sm font-black text-slate-900">
-                                    {selectedWebinarDetail.duration || '2.0 Hours'}
+                                    {selectedWebinarDetail.duration || '—'}
                                   </span>
                                 </div>
                                 <div className="p-3.5 bg-white rounded-xl border border-slate-200/80">
@@ -6846,18 +6867,15 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 <p className="text-xs text-orange-700/80 font-medium">Session divided into structured interactive segments</p>
                               </div>
                               <span className="px-3 py-1 bg-orange-500 text-white font-black text-xs rounded-xl shadow-xs">
-                                5 Segments
+                                {selectedWebinarDetail.agenda?.length || 0} Segments
                               </span>
                             </div>
 
                             <div className="space-y-3 relative before:absolute before:left-5 before:top-4 before:bottom-4 before:w-0.5 before:bg-slate-200">
-                              {[
-                                { time: '15 Mins', title: '01. Introduction & Orientation', desc: 'Speaker introduction, session prerequisites, live classroom etiquette, and syllabus roadmap.' },
-                                { time: '45 Mins', title: '02. Conceptual Deep Dive & Formulas', desc: 'Detailed walkthrough of core mathematical principles, shortcuts, and Vedic trick demonstrations.' },
-                                { time: '30 Mins', title: '03. Exam Problem Solving Workshop', desc: 'Solving previous year banking examination questions live with timer speed challenges.' },
-                                { time: '20 Mins', title: '04. Interactive Student Q&A', desc: 'Opening microphone for live doubts, student query triage, and personalized feedback.' },
-                                { time: '10 Mins', title: '05. Summary & Resource Access', desc: 'PDF class notes download link, recording repository access, and attendance verification.' }
-                              ].map((item, idx) => (
+                              {!selectedWebinarDetail.agenda?.length && <p>No agenda added.</p>}
+                              {(Array.isArray(selectedWebinarDetail.agenda) ? selectedWebinarDetail.agenda : []).map((entry, idx) => {
+                                const item = typeof entry === 'string' ? { title: entry } : entry || {};
+                                return (
                                 <div key={idx} className="relative pl-12">
                                   <div className="absolute left-3.5 top-3.5 w-3.5 h-3.5 rounded-full bg-orange-500 border-4 border-white shadow-xs" />
                                   <div className="bg-slate-50 hover:bg-white p-4 rounded-2xl border border-slate-200/80 transition-colors">
@@ -6870,7 +6888,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                     <p className="text-xs font-medium text-slate-500 leading-relaxed">{item.desc}</p>
                                   </div>
                                 </div>
-                              ))}
+                              ); })}
                             </div>
                           </div>
                         )}
@@ -6901,7 +6919,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 <input
                                   type="text"
                                   readOnly
-                                  value={selectedWebinarDetail.joinUrl || selectedWebinarDetail.hostConsoleUrl || `${window.location.origin}/webinar/${selectedWebinarDetail.id}`}
+                                  value={selectedWebinarDetail.joinUrl || selectedWebinarDetail.hostConsoleUrl || 'No meeting link'}
                                   className="flex-1 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-mono font-medium text-slate-700 outline-none select-all"
                                 />
                                 <button
@@ -7027,8 +7045,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         {/* Delete Webinar Icon */}
                         <button
                           onClick={() => {
-                            handleDeleteWebinar(selectedWebinarDetail.id);
-                            setSelectedWebinarDetail(null);
+                            handleDeleteWebinar(selectedWebinarDetail);
                           }}
                           className="p-3 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-2xl transition-all cursor-pointer"
                           title="Delete Webinar"
@@ -7051,7 +7068,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           className="py-3 px-6 bg-[#ef4444] hover:bg-red-600 active:scale-95 text-white rounded-2xl text-xs sm:text-sm font-black flex items-center gap-2 shadow-md shadow-red-500/25 transition-all cursor-pointer uppercase"
                         >
                           <Video className="w-4 h-4 fill-white stroke-none" />
-                          <span>Host Studio</span>
+                          <span>{selectedWebinarDetail.recording ? 'View recording' : 'Host Studio'}</span>
                         </button>
 
                         {/* Stats / Analytics Icon */}
@@ -7098,7 +7115,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       )}
                     </div>
                     <button
-                      onClick={() => { setWebinarStep(1); setIsAddWebinarOpen(true); }}
+                      onClick={() => { setNewWebinar(emptyWebinar()); setWebinarStep(1); setIsAddWebinarOpen(true); }}
                       className="flex items-center justify-center gap-2 px-6 py-3.5 bg-orange-500 hover:bg-orange-600 active:scale-95 text-white rounded-2xl text-sm font-black shadow-lg shadow-orange-500/25 transition-all cursor-pointer whitespace-nowrap self-stretch sm:self-auto shrink-0"
                     >
                       <Plus className="w-4 h-4 stroke-[3]" />
@@ -7140,6 +7157,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                     return (
                       <div className="space-y-6">
+                        {webinarLoadError && <p role="alert">Some webinar records could not be loaded. Please refresh and try again.</p>}
                         {/* Top Stats Cards (4 Tabs) */}
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                           {/* Total Sessions Card (Orange highlighted) */}
@@ -7342,7 +7360,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                               return (
                                 <div
-                                  key={w.id}
+                                  key={w.key}
                                   className="bg-white rounded-3xl border border-slate-200/90 shadow-sm hover:shadow-lg transition-all duration-300 overflow-hidden flex flex-col justify-between"
                                 >
                                   {/* Top Card Area */}
@@ -7379,7 +7397,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                         ) : (
                                           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wide bg-amber-950/80 text-amber-300 border border-amber-500/50 backdrop-blur-md shadow-sm">
                                             <Clock className="w-3.5 h-3.5 text-amber-300" />
-                                            UPCOMING
+                                            {w.status}
                                           </span>
                                         )}
                                       </div>
@@ -7409,7 +7427,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                       <div className="absolute bottom-3 right-3">
                                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-black/70 text-white backdrop-blur-md border border-white/20">
                                           <Clock className="w-3 h-3 text-slate-300" />
-                                          {w.duration || '2.0 Hours'}
+                                          {w.duration || '—'}
                                         </span>
                                       </div>
                                     </div>
@@ -7433,7 +7451,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                         </div>
                                         <div>
                                           <p className="text-sm font-black text-slate-900 leading-tight">
-                                            {w.speakerName || w.speaker || 'shahid nadaf'}
+                                            {w.speakerName || w.speaker || 'Host not set'}
                                           </p>
                                           <p className="text-xs text-slate-400 font-medium">
                                             {w.speakerRole || 'Instructor'}
@@ -7445,7 +7463,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                       <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-slate-100/70 border border-slate-200/60 text-xs font-bold text-slate-700">
                                         <Clock className="w-4 h-4 text-orange-500 shrink-0" />
                                         <span className="truncate">
-                                          {w.dateStr || 'Sat, 24 Oct 2026'} • {w.timeStr || w.dateTime || '4:30 AM - 7:00 PM'}
+                                          {w.dateStr || 'Unscheduled'} • {w.timeStr || w.dateTime || 'Time not set'}
                                         </span>
                                       </div>
 
@@ -7466,13 +7484,13 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                       {isLive ? (
                                         <>
                                           <a
-                                            href={w.hostConsoleUrl || '#'}
+                                            href={w.hostConsoleUrl || undefined}
                                             target="_blank"
                                             rel="noopener noreferrer"
                                             className="flex-1 py-2.5 px-3 bg-[#ef4444] hover:bg-red-600 active:scale-95 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-md shadow-red-500/20 transition-all text-center"
                                           >
                                             <Radio className="w-3.5 h-3.5" />
-                                            Host Console
+                                            {w.hostConsoleUrl ? 'Host Console' : 'Link missing'}
                                           </a>
                                           <button
                                             onClick={() => {
@@ -7495,15 +7513,10 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                             className="flex-1 py-2.5 px-3 border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                                           >
                                             <SlidersHorizontal className="w-3.5 h-3.5 text-orange-500" />
-                                            Manage Session
+                                            {w.recording ? 'Play recording' : 'Manage Session'}
                                           </button>
                                           <button
-                                            onClick={() => {
-                                              const newSeats = prompt(`Update Total Seats for "${w.title}":`, w.totalSeats || 500);
-                                              if (newSeats !== null && !isNaN(Number(newSeats))) {
-                                                setWebinarsList(prev => prev.map(item => item.id === w.id ? { ...item, totalSeats: Number(newSeats) } : item));
-                                              }
-                                            }}
+                                            onClick={() => updateSeats(w)}
                                             className="py-2.5 px-3 border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                                           >
                                             <Users className="w-3.5 h-3.5 text-slate-600" />
@@ -7515,14 +7528,14 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                       {/* Three-dots Menu */}
                                       <div className="relative">
                                         <button
-                                          onClick={() => setActiveWebinarMenuId(activeWebinarMenuId === w.id ? null : w.id)}
+                                          onClick={() => setActiveWebinarMenuId(activeWebinarMenuId === w.key ? null : w.key)}
                                           className="p-2.5 rounded-xl border border-slate-200 hover:border-slate-300 text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition-colors cursor-pointer"
                                           title="More actions"
                                         >
                                           <MoreVertical className="w-4 h-4" />
                                         </button>
 
-                                        {activeWebinarMenuId === w.id && (
+                                        {activeWebinarMenuId === w.key && (
                                           <div className="absolute right-0 bottom-full mb-2 w-52 bg-white rounded-2xl shadow-xl border border-slate-100 py-1.5 z-30 animate-fadeIn divide-y divide-slate-100">
                                             <div className="py-1">
                                               {/* 1. Go to Live */}
@@ -7531,7 +7544,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                                 className="w-full text-left px-4 py-2.5 text-xs font-bold text-slate-700 hover:text-orange-600 hover:bg-orange-50/70 flex items-center gap-2.5 transition-colors cursor-pointer group"
                                               >
                                                 <Radio className="w-3.5 h-3.5 text-rose-500 group-hover:scale-110 transition-transform" />
-                                                <span>Go to Live</span>
+                                                <span>{w.recording ? 'View recording' : 'Go to Live'}</span>
                                               </button>
 
                                               {/* 2. View Registration */}
@@ -7572,7 +7585,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                             <div className="pt-1">
                                               <button
                                                 onClick={() => {
-                                                  handleDeleteWebinar(w.id);
+                                                  handleDeleteWebinar(w);
                                                   setActiveWebinarMenuId(null);
                                                 }}
                                                 className="w-full text-left px-4 py-2.5 text-xs font-bold text-red-600 hover:bg-red-50 flex items-center gap-2.5 transition-colors cursor-pointer group"
@@ -10331,7 +10344,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               <div className="flex-1 min-w-0">
                                 <label className="text-[11px] font-bold text-slate-400 block mb-0.5 cursor-pointer">Webinar Launch Date</label>
                                 <span className="text-sm sm:text-base font-black text-slate-900 block truncate">
-                                  {newWebinar.launchDate || 'Thursday, 05 November 2026'}
+                                  {newWebinar.launchDate || webinarToday()}
                                 </span>
                               </div>
                             </div>
@@ -10399,13 +10412,15 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               <Radio className="w-4 h-4 text-orange-500 shrink-0" />
                               <select
                                 value={newWebinar.streamService}
-                                onChange={e => setNewWebinar({ ...newWebinar, streamService: e.target.value })}
+                                onChange={e => setNewWebinar({ ...newWebinar, streamService: e.target.value,
+                                  ...(e.target.value === recordingService ? { isFree: true, price: 0, enableRecording: true } : {}) })}
                                 className="w-full bg-transparent text-sm font-black text-slate-900 outline-none appearance-none cursor-pointer pr-7"
                               >
                                 <option value="In-App Stream (Bunny.net)">In-App Stream (Bunny.net)</option>
                                 <option value="Zoom Meeting">Zoom Meeting</option>
                                 <option value="Google Meet">Google Meet</option>
                                 <option value="YouTube Live">YouTube Live</option>
+                                <option value={recordingService}>{recordingService}</option>
                               </select>
                               <ChevronDown className="w-4 h-4 text-slate-400 absolute right-4 bottom-3.5 pointer-events-none" />
                             </div>
@@ -10414,34 +10429,18 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                         {/* Live Meeting Join URL */}
                         <div>
+                          {newWebinar.streamService === recordingService && (
+                            <p className="mb-2 text-xs font-semibold text-slate-600">
+                              Free replay for students. Paste a hosted Bhartam MP4 link from /webinar-samples/.
+                              The video determines the duration.
+                            </p>
+                          )}
                           <div className="flex items-center gap-3 bg-slate-50/70 border border-slate-200/80 rounded-2xl p-3.5 focus-within:border-orange-500 focus-within:bg-white transition-all">
                             <Link2 className="w-4 h-4 text-orange-500 shrink-0" />
                             <input
                               type="url"
-                              placeholder="Live Meeting Join URL (e.g. https://...)"
+                              placeholder={newWebinar.streamService === recordingService ? "https://bhartam.vercel.app/webinar-samples/…mp4" : "Live Meeting Join URL (e.g. https://...)"}
                               value={newWebinar.joinUrl}
-                              onFocus={(e) => {
-                                if (!newWebinar.joinUrl || !newWebinar.joinUrl.trim()) {
-                                  const prefix = 'https://';
-                                  setNewWebinar(prev => ({ ...prev, joinUrl: prefix }));
-                                  setTimeout(() => {
-                                    try {
-                                      e.target?.setSelectionRange(prefix.length, prefix.length);
-                                    } catch (_) {}
-                                  }, 0);
-                                }
-                              }}
-                              onClick={(e) => {
-                                if (!newWebinar.joinUrl || !newWebinar.joinUrl.trim()) {
-                                  const prefix = 'https://';
-                                  setNewWebinar(prev => ({ ...prev, joinUrl: prefix }));
-                                  setTimeout(() => {
-                                    try {
-                                      e.target?.setSelectionRange(prefix.length, prefix.length);
-                                    } catch (_) {}
-                                  }, 0);
-                                }
-                              }}
                               onChange={e => setNewWebinar({ ...newWebinar, joinUrl: e.target.value })}
                               className="w-full bg-transparent text-sm font-black text-slate-900 placeholder-slate-400 outline-none"
                             />
