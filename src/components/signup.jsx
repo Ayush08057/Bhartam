@@ -41,7 +41,7 @@ export default function CreateAccount({ onSwitch, onLoginSuccess }) {
         </div>
 
         {/* Card */}
-        <form onSubmit={handleSignup} className="bg-white w-full rounded-[2rem] shadow-xl p-6 border border-gray-100">
+        <form onSubmit={handleSignup} aria-busy={isLoading} onChange={() => phone.setError('')} className="bg-white w-full rounded-[2rem] shadow-xl p-6 border border-gray-100">
           {showOtp ? <PhoneCode phone={phone} /> : (
           <fieldset disabled={isLoading}>
           {/* Full Name */}
@@ -83,6 +83,7 @@ export default function CreateAccount({ onSwitch, onLoginSuccess }) {
           </fieldset>
           )}
           <div id={phone.captchaId} />
+          {phone.error && <p role="alert" className="mb-4 text-sm font-semibold text-red-600">{phone.error}</p>}
 
           {/* Submit Button */}
           <button 
@@ -91,7 +92,7 @@ export default function CreateAccount({ onSwitch, onLoginSuccess }) {
             className={`w-full bg-gradient-to-r from-orange-500 to-orange-400 text-white text-lg font-bold py-3.5 rounded-xl shadow-lg shadow-orange-100 flex items-center justify-center transition-all hover:translate-y-[-1px] active:scale-95 ${isLoading ? 'opacity-70 cursor-not-allowed' : ''}`}
           >
             {isLoading ? (
-              <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+              <span role="status">{phone.progress}</span>
             ) : showOtp ? "Verify & Login" : phone.retryLabel || "Sign Up"}
           </button>
         </form>

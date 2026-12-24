@@ -5,7 +5,9 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { auth, db } from './firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { watchSupport } from './utils/supportTickets';
-import { portalSession, saveSession, restoreSession, endSession, adminProfile } from './utils/portalSession';
+import { portalSession, saveSession, restoreSession, endSession, adminProfile, clearSessionHint } from './utils/portalSession';
+import PortalFeedback, { LoadingPanel } from './components/PortalFeedback';
+import { notify } from './utils/feedback';
 
 const SignUp = lazy(() => import('./components/signup.jsx'));
 const StaffPortal = lazy(() => import('./components/StaffPortal.jsx'));
@@ -36,7 +38,7 @@ function App() {
     return onAuthStateChanged(auth, identity => {
       if (identity?.uid === sessionOwner) return;
       // Another tab signed out or switched accounts. Leave its new login intact.
-      sessionStorage.removeItem('eLearningUser');
+      clearSessionHint();
       setPreviewOwner(null);
       setSupport(null);
       setUser(null);
@@ -66,9 +68,11 @@ function App() {
         setUser(session.user);
         saveSession(session.user);
       } else {
-        sessionStorage.removeItem('eLearningUser');
+        clearSessionHint();
       }
       setPage(session?.page ?? 'signin');
+    }).catch(() => {
+      if (active) setPage('restore-error');
     });
     return () => { active = false; };
   }, []);
@@ -76,10 +80,10 @@ function App() {
   const handleLoginSuccess = profile => {
     const session = portalSession(profile);
     if (!session) {
-      alert('This account cannot open a portal. Contact your administrator.');
+      notify('This account cannot open a portal. Contact your administrator.', 'error');
       return;
     }
-    saveSession(session.user);
+    if (!saveSession(session.user)) notify('Browser storage is unavailable. You may need to sign in again after refreshing.', 'error');
     setUser(session.user);
     setPage(session.page);
   };
@@ -87,11 +91,11 @@ function App() {
   const handleLogout = async () => {
     setPreviewOwner(null);
     setUser(null);
-    setPage('loading');
+    setPage('signing-out');
     try {
       await endSession(auth);
     } catch {
-      alert('Unable to complete sign-out. Close this tab before using another account.');
+      notify('Unable to complete sign-out. Close this tab before using another account.', 'error');
     } finally {
       setPage('signin');
     }
@@ -118,6 +122,7 @@ function App() {
 
   return (
     <div className="min-h-screen bg-gray-50 font-sans selection:bg-orange-100 selection:text-orange-600">
+      <PortalFeedback />
       <AnimatePresence mode="wait">
         <motion.div
           key={page}
@@ -127,8 +132,15 @@ function App() {
           transition={{ duration: 0.3, ease: "easeInOut" }}
         >
           <PortalBoundary key={page}>
-            <Suspense fallback={<div role="status" className="p-6 text-center">Loading…</div>}>
-              {page === 'signin' ? (
+            <Suspense fallback={<LoadingPanel>Opening your portal…</LoadingPanel>}>
+              {page === 'loading' || page === 'signing-out' ? <LoadingPanel>{page === 'signing-out' ? 'Signing out…' : 'Checking your session…'}</LoadingPanel>
+              : page === 'restore-error' ? (
+                <div className="min-h-screen flex flex-col items-center justify-center gap-4 text-gray-700">
+                  <p role="alert">Unable to verify your session. Check your connection.</p>
+                  <button className="text-orange-700 font-bold" onClick={() => window.location.reload()}>Retry</button>
+                  <button className="underline" onClick={handleLogout}>Sign out</button>
+                </div>
+              ) : page === 'signin' ? (
                 <SignIn onSwitch={setPage} onLoginSuccess={handleLoginSuccess} />
               ) : page === 'signup' ? (
                 <SignUp onSwitch={setPage} onLoginSuccess={handleLoginSuccess} />

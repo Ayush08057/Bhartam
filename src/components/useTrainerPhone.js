@@ -17,6 +17,8 @@ export function useTrainerPhone(phone, onSuccess, registrationName) {
   const counting = secondsLeft > 0;
   const retryLabel = !challenge && timer ? 'Retry in ' + Math.floor(timer / 60) + ':' + String(timer % 60).padStart(2, '0') : '';
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [progress, setProgress] = useState('');
 
   useEffect(() => () => verifier.current?.clear(), []);
   useEffect(() => {
@@ -40,6 +42,7 @@ export function useTrainerPhone(phone, onSuccess, registrationName) {
   function resetPhone() {
     if (pending.current) return;
     if (challenge?.serverOtp) setWaitingNumber('');
+    setError('');
     setOtp('');
     setChallenge(null);
   }
@@ -62,10 +65,15 @@ export function useTrainerPhone(phone, onSuccess, registrationName) {
   async function submitPhone(resend = false) {
     if (pending.current || retryLabel || (resend && (!challenge || timer > 0))) return;
     if (registrationName !== undefined && !registrationName.trim()) {
-      alert('Please enter your full name.');
+      setError('Please enter your full name.');
       return;
     }
+    if (!auth || !db) return setError('Sign-in is unavailable. Contact your administrator.');
+    if (challenge && !resend && otp.length !== 6) return setError('Enter all six digits of the code.');
+    if (navigator.onLine === false) return setError('You are offline. Reconnect and try again.');
     pending.current = true;
+    setError('');
+    setProgress(!challenge || resend ? 'Sending OTP…' : 'Verifying code…');
     setBusy(true);
     try {
       if (!challenge || resend) {
@@ -79,20 +87,19 @@ export function useTrainerPhone(phone, onSuccess, registrationName) {
         onSuccess(user);
       }
     } catch (error) {
-      if (challenge && !resend && error.code !== 'auth/invalid-verification-code') {
+      if (challenge && !resend && !['auth/invalid-verification-code', 'auth/network-request-failed'].includes(error.code)) {
         setChallenge(null);
       }
       setOtp('');
       if (error.retryAfter) startTimer(error.retryAfter);
-      if (error.retryAfter && error.code === 'auth/too-many-requests') return;
-      alert(phoneError(error));
+      setError(phoneError(error));
     } finally {
       pending.current = false;
       setBusy(false);
     }
   }
 
-  return { captchaId, busy, otp, setOtp, timer, retryLabel, resumed: challenge?.resumed, showOtp: !!challenge, resetPhone, submitPhone };
+  return { captchaId, busy, otp, setOtp, timer, retryLabel, error, setError, progress, resumed: challenge?.resumed, showOtp: !!challenge, resetPhone, submitPhone };
 }
 
 // Routing only. The server independently checks the number and Firebase identity.

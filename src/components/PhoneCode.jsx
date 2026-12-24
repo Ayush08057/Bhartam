@@ -13,6 +13,7 @@ export default function PhoneCode({ phone }) {
         autoComplete="one-time-code"
         aria-label="Enter OTP"
         maxLength="6"
+        readOnly={busy}
         value={otp}
         onChange={(e) =>
           setOtp(e.target.value.replace(/\D/g, ""))

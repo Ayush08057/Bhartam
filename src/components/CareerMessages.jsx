@@ -11,6 +11,7 @@ export default function CareerMessages({ studentId, user }) {
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [away, setAway] = useState(false);
   const log = useRef(null);
   const pending = useRef(false);
   const follow = useRef(true);
@@ -31,8 +32,13 @@ export default function CareerMessages({ studentId, user }) {
   async function submit(event) {
     event.preventDefault();
     if (!draft.trim() || pending.current || !rows) return;
+    if (navigator.onLine === false) {
+      setFailure('You are offline. Reconnect and send your message again.');
+      return;
+    }
     pending.current = true;
     follow.current = true;
+    setAway(false);
     setSending(true);
     setFailure('');
     try {
@@ -56,10 +62,11 @@ export default function CareerMessages({ studentId, user }) {
           onScroll={e => {
             const el = e.currentTarget;
             follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+            setAway(!follow.current);
           }}>
           {rows === null ? <p className="text-sm text-slate-500">Loading messages…</p>
             : rows === false ? <p role="alert" className="text-sm text-red-700">Could not load messages. <button type="button" className="font-bold underline"
-              onClick={() => { setRows(null); setAttempt(n => n + 1); }}>Retry</button></p>
+              onClick={() => { follow.current = true; setAway(false); setRows(null); setAttempt(n => n + 1); }}>Retry</button></p>
             : !rows.length ? <p className="py-4 text-center text-sm text-slate-500">No messages yet.</p>
             : rows.map(row => (
               <div key={row.id} className={'w-fit max-w-[85%] rounded-2xl px-4 py-3 [overflow-wrap:anywhere] ' +
@@ -70,15 +77,28 @@ export default function CareerMessages({ studentId, user }) {
               </div>
             ))}
         </div>
-        <form onSubmit={submit} className="mt-auto flex items-end gap-2 border-t border-slate-100 pt-3">
-          <textarea rows={2} value={draft} onChange={e => setDraft(e.target.value)}
+        {away && rows?.length > 0 && <button type="button" className="mb-2 self-center text-sm font-bold text-orange-600"
+          onClick={() => {
+            follow.current = true;
+            setAway(false);
+            log.current.scrollTop = log.current.scrollHeight;
+          }}>Jump to latest message</button>}
+        <form onSubmit={submit} className="mt-auto flex flex-wrap items-end gap-2 border-t border-slate-100 pt-3">
+          <textarea rows={2} value={draft} onChange={e => { setDraft(e.target.value); setFailure(''); }}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.currentTarget.form.requestSubmit();
+              }
+            }}
             aria-label="Message" placeholder="Type a message…" disabled={sending}
             className="min-w-0 flex-1 resize-y rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm focus:outline-orange-500" />
           <button type="submit" disabled={!rows || !draft.trim() || sending}
             className="flex items-center gap-2 rounded-xl bg-orange-500 px-4 py-3 text-sm font-bold text-white disabled:opacity-50">
-            <Send size={16} /> Send
+            <Send size={16} /> {sending ? 'Sending…' : 'Send'}
           </button>
         </form>
+        <p className="mt-2 hidden text-xs text-slate-500 md:block">Ctrl or ⌘ + Enter to send. Enter adds a line.</p>
         {failure && <p role="alert" className="mt-2 text-sm text-red-700">{failure}</p>}
       </div>
     </section>

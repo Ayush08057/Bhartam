@@ -1,16 +1,18 @@
+import { notify, saveError } from '../utils/feedback';
+import { editableDraft, draftChanges, mediaProblem, mediaError } from '../utils/trainerCourse';
 import { dbNodes } from '../utils/firestoreSchema.js';
 import { courseCategories } from '../utils/courseCategories';
 import { courseUpload, readCourseMedia, removeCourseFile } from '../utils/courseMedia';
 import { withdrawalAction } from '../utils/withdrawals';
 import NotificationBell from './NotificationBell';
-import { saveReview } from '../utils/courseReview';
+import { saveReview, reviewSummary, materialStatus } from '../utils/courseReview';
 import { prepareAssessment } from '../utils/assessment';
 import { courseThumbnail, prepareCreationImage } from '../utils/creationImages';
-import { useState, useEffect, useMemo } from 'react';
-import { LogOut, User, Phone, Building, CreditCard, Save, Wallet, Users, Library, BarChart2, BookOpen, Plus, Upload, ArrowLeft, ArrowRight, ChevronDown, Video, FileText, Trash2, CheckCircle, Users as Users2, Clock, File, Image, History, TrendingUp, CheckCircle as CheckCircle2, Camera, Mail, Search, SlidersHorizontal, Download, ExternalLink, Eye, EyeOff, ChevronRight, Check, Percent, TrendingDown, MessageSquare, Award } from 'lucide-react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { LogOut, User, Phone, Building, CreditCard, Save, Wallet, Users, Library, BarChart2, BookOpen, Plus, Upload, ArrowLeft, ArrowRight, ChevronDown, Video, FileText, Trash2, CheckCircle, Users as Users2, Clock, File, Image, History, TrendingUp, CheckCircle as CheckCircle2, Camera, Mail, Search, SlidersHorizontal, Download, ExternalLink, Eye, EyeOff, ChevronRight, Check, Percent, TrendingDown, MessageSquare, Award, ShieldCheck, Star, AlertCircle, ClipboardList } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { db } from '../firebase';
-import { collection, query, where, addDoc, updateDoc, doc, deleteDoc, arrayUnion, arrayRemove, onSnapshot, serverTimestamp } from 'firebase/firestore';
+import { runTransaction, collection, query, where, addDoc, updateDoc, doc, deleteDoc, arrayUnion, arrayRemove, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { uploadToBunny, uploadToBunnyStream, normalizeBunnyUrl, checkCdnFile, resolveBunnyVideoUrl } from '../utils/bunny';
 import { weeklySeries } from '../utils/displayData';
 import { courseUpdates, mapSnapshotRows } from '../utils/collectionReads';
@@ -636,10 +638,19 @@ export default function StaffPortal({ user, onLogout, tickets }) {
   };
 
   const closeMediaPanel = () => {
+    if (mediaLock.current) return;
     setMediaPanel({ open: false, courseId: null, type: null });
   };
 
   const [isSaving, setIsSaving] = useState(false);
+  const courseLock = useRef(false);
+  const mediaLock = useRef(false);
+  const reviewLock = useRef(false);
+  const [savingAction, setSavingAction] = useState('');
+  const [uploadState, setUploadState] = useState(null);
+  const [reviewing, setReviewing] = useState('');
+  const [editingDraft, setEditingDraft] = useState(null);
+  const unsavedCourse = useRef(null);
   const [preparingThumbnail, setPreparingThumbnail] = useState(false);
   const [isAssessmentSectionOpen, setIsAssessmentSectionOpen] = useState(true);
   const [newCourseForm, setNewCourseForm] = useState({
@@ -663,6 +674,29 @@ export default function StaffPortal({ user, onLogout, tickets }) {
       ]
     }
   });
+
+  const openDraft = course => {
+    if (!editableDraft(course, user.uid) || courseLock.current || reviewLock.current) return;
+    unsavedCourse.current = newCourseForm;
+    setEditingDraft(course);
+    setNewCourseForm({
+      title: course.title, description: course.description || '', category: course.category,
+      price: String(course.oneTimePrice ?? ''), lifetimePrice: String(course.lifetimePrice ?? ''),
+      limitedTimePrice: String(course.limitedTimePrice ?? ''), thumbnail: course.thumbnail,
+      thumbnailFile: null, assessment: { passingPercentage: 70, timeLimit: 0, ...course.assessment,
+        questions: course.assessment?.questions || [] }
+    });
+    setIsCreateCourseModalOpen(true);
+  };
+
+  const closeCourseForm = () => {
+    if (editingDraft) {
+      setNewCourseForm(unsavedCourse.current);
+      unsavedCourse.current = null;
+      setEditingDraft(null);
+    }
+    setIsCreateCourseModalOpen(false);
+  };
 
   const getCategoryEmoji = (cat) => {
     const mapping = {
@@ -744,22 +778,22 @@ export default function StaffPortal({ user, onLogout, tickets }) {
   };
 
   const handleCreateCourse = async (status) => {
-    if (isSaving || preparingThumbnail) return;
+    if (courseLock.current || isSaving || preparingThumbnail) return;
+    if (!newCourseForm.title.trim()) return notify('Enter a course title.', 'error');
+    if (!categories.includes(newCourseForm.category)) return notify('Select an available category.', 'error');
     if (status !== 'Draft') {
       try { prepareAssessment(newCourseForm.assessment); }
-      catch (error) { alert(error.message); return; }
+      catch (error) { notify(error.message, 'error'); return; }
     }
-    if (!newCourseForm.title.trim() || !categories.includes(newCourseForm.category)) {
-      alert('Please fill in Course Title and Category');
-      return;
-    }
+    courseLock.current = true;
+    setSavingAction(status);
     try {
       setIsSaving(true);
       const oneTimePriceVal = Number(newCourseForm.price || 0);
       const lifetimePriceVal = Number(newCourseForm.lifetimePrice || newCourseForm.price || 0);
       const limitedTimePriceVal = Number(newCourseForm.limitedTimePrice || newCourseForm.price || 0);
       if (![oneTimePriceVal, lifetimePriceVal, limitedTimePriceVal].every(v => Number.isFinite(v) && v >= 0)) {
-        alert('Enter valid non-negative course prices.');
+        notify('Enter valid non-negative course prices.', 'error');
         return;
       }
       const thumbnailUrl = await courseThumbnail(newCourseForm, uploadToBunny);
@@ -807,8 +841,18 @@ export default function StaffPortal({ user, onLogout, tickets }) {
         updatedAt: serverTimestamp()
       };
 
+      if (editingDraft) {
+        const ref = doc(db, dbNodes.courses, editingDraft.id);
+        await runTransaction(db, async transaction => {
+          const latest = await transaction.get(ref);
+          transaction.update(ref, draftChanges(editingDraft, latest.data(), user.uid, newCourseData));
+        });
+        closeCourseForm();
+        notify('Draft updated. Submit it for review from My Courses when ready.');
+        return;
+      }
       await addDoc(collection(db, dbNodes.courses), newCourseData);
-      setIsCreateCourseModalOpen(false);
+      closeCourseForm();
       setNewCourseForm({ 
         title: '', 
         description: '', 
@@ -830,26 +874,36 @@ export default function StaffPortal({ user, onLogout, tickets }) {
           ]
         }
       });
-      alert(thumbnailUrl.startsWith('data:image/')
-        ? 'Course saved with a compressed thumbnail because image storage denied the upload.'
-        : 'Course created successfully! Now you can upload videos and PDFs from the course list.');
+      const message = status === 'Draft' ? 'Draft saved. You can edit it in My Courses.' : 'Course submitted for review.';
+      notify(message + (thumbnailUrl.startsWith('data:image/') ? ' Saved with a compressed thumbnail.' : ''));
     } catch(err) {
       console.error(err);
-      alert("Failed to create course: " + err.message);
+      notify(err.code === 'course/changed' ? 'This draft changed. Reopen it before saving.' :
+        saveError(err, editingDraft ? 'update the draft' : 'create the course'), 'error');
     } finally {
       setIsSaving(false);
+      courseLock.current = false;
+      setSavingAction('');
     }
   };
 
   const handleSubmitCourseForReview = async (courseId) => {
+    const course = courses.find(c => c.id === courseId);
+    if (reviewLock.current || !course || reviewSummary(course).submitted || course.status === 'Approved') return;
+    try { if (editableDraft(course, user.uid)) prepareAssessment(course.assessment); }
+    catch (error) { notify(error.message, 'error'); return; }
     if (!confirm('Submit this course and all its media for Superadmin approval?')) return;
+    reviewLock.current = true;
+    setReviewing(courseId);
     try {
-      const course = courses.find(c => c.id === courseId);
       await saveReview(doc(db, dbNodes.courses, courseId), course, 'pending');
-      alert('Course submitted for review.');
+      notify('Course submitted for review.');
     } catch (err) {
       console.error(err);
-      alert('Failed to submit course for review: ' + err.message);
+      notify(saveError(err, 'submit this course for review'), 'error');
+    } finally {
+      reviewLock.current = false;
+      setReviewing('');
     }
   };
 
@@ -927,13 +981,13 @@ export default function StaffPortal({ user, onLogout, tickets }) {
         setProfilePhotoPreview(photoUrl);
         setProfilePhotoFile(null);
 
-        alert('Trainer profile updated successfully!');
+        notify('Trainer profile saved.');
       } else {
         alert('User ID not found. Please try logging in again.');
       }
     } catch (err) {
       console.error('Failed to save profile:', err);
-      alert('Failed to update profile: ' + (err.message || err));
+      notify(saveError(err, 'update your profile'), 'error');
     } finally {
       setIsSaving(false);
     }
@@ -986,9 +1040,9 @@ export default function StaffPortal({ user, onLogout, tickets }) {
       const approvedCourses = courses.filter(c => c.status === 'Approved').length;
 
       const statCards = [
-        { id: 'earnings', label: 'Total Earnings', value: `₹${dashboardStats.earnings.toLocaleString()}`, sub: 'All Time Earnings',    icon: '💰', spark: earningsPts },
-        { id: 'students', label: 'Total Students', value: dashboardStats.students,                         sub: 'Enrolled Students',    icon: '👥', spark: studentVals },
-        { id: 'courses',  label: 'Total Courses',  value: courses.length,                                  sub: `${approvedCourses} Active`, icon: '📚', spark: weeklySeries(courses) },
+        { id: 'earnings', label: 'Total Earnings', value: `₹${dashboardStats.earnings.toLocaleString()}`, sub: 'All Time Earnings',    icon: Wallet, iconTone: 'emerald', spark: earningsPts },
+        { id: 'students', label: 'Total Students', value: dashboardStats.students,                         sub: 'Enrolled Students',    icon: Users, iconTone: 'indigo', spark: studentVals },
+        { id: 'courses',  label: 'Total Courses',  value: courses.length,                                  sub: `${approvedCourses} Active`, icon: BookOpen, iconTone: 'amber', spark: weeklySeries(courses) },
       ];
 
       return (
@@ -1020,9 +1074,9 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                     }`}
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-11 h-11 rounded-xl flex items-center justify-center text-xl shrink-0 border transition-colors
+                    <div aria-hidden="true" data-icon-tone={c.iconTone} className={`premium-card-icon w-11 h-11 rounded-xl flex items-center justify-center text-xl shrink-0 border transition-colors
                       ${isActive ? 'bg-orange-100 border-orange-200' : 'bg-orange-50 border-orange-100'}`}>
-                      {c.icon}
+                      <c.icon className="w-6 h-6" strokeWidth={2.2} />
                     </div>
                     <div>
                       <p className="text-xs font-semibold text-gray-400">{c.label}</p>
@@ -1260,12 +1314,12 @@ export default function StaffPortal({ user, onLogout, tickets }) {
           {/* Stats Deck */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             {[
-              { label: 'Total Enrolled Students', value: totalStudentsCount, icon: '👥', color: 'text-indigo-600', bg: 'bg-indigo-50 border-indigo-100' },
-              { label: 'Gross Student Payments', value: `₹${totalGrossSales.toLocaleString()}`, icon: '💰', color: 'text-emerald-600', bg: 'bg-emerald-50 border-emerald-100' },
-              { label: 'Net Take-Home Share', value: `₹${totalNetEarnings.toLocaleString()}`, icon: '🛡️', color: 'text-orange-500', bg: 'bg-orange-50 border-orange-100' }
+              { label: 'Total Enrolled Students', value: totalStudentsCount, icon: Users, iconTone: 'indigo', color: 'text-indigo-600', bg: 'bg-indigo-50 border-indigo-100' },
+              { label: 'Gross Student Payments', value: `₹${totalGrossSales.toLocaleString()}`, icon: Wallet, iconTone: 'emerald', color: 'text-emerald-600', bg: 'bg-emerald-50 border-emerald-100' },
+              { label: 'Net Take-Home Share', value: `₹${totalNetEarnings.toLocaleString()}`, icon: ShieldCheck, iconTone: 'orange', color: 'text-orange-500', bg: 'bg-orange-50 border-orange-100' }
             ].map((stat, i) => (
               <div key={i} className={`bg-white rounded-2xl p-5 border shadow-sm flex items-center gap-3.5 ${stat.bg}`}>
-                <div className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xl shrink-0 border bg-white ${stat.color}`}>{stat.icon}</div>
+                <div aria-hidden="true" data-icon-tone={stat.iconTone} className={`premium-card-icon w-11 h-11 rounded-2xl flex items-center justify-center text-xl shrink-0 border bg-white ${stat.color}`}><stat.icon className="w-6 h-6" strokeWidth={2.2} /></div>
                 <div>
                   <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{stat.label}</p>
                   <p className="text-2xl font-black text-gray-900 leading-tight mt-0.5">{stat.value}</p>
@@ -1435,12 +1489,12 @@ export default function StaffPortal({ user, onLogout, tickets }) {
           {/* Stats Deck */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             {[
-              { label: 'Instructor Average Rating', value: `${avgRating} ★`, icon: '⭐️', color: 'text-amber-500', bg: 'bg-amber-50 border-amber-100' },
-              { label: 'Total Course Reviews', value: totalReviews, icon: '💬', color: 'text-indigo-600', bg: 'bg-indigo-50 border-indigo-100' },
-              { label: 'Low Rating Flagged', value: poorReviews, icon: '⚠️', color: 'text-rose-500', bg: 'bg-rose-50 border-rose-100' }
+              { label: 'Instructor Average Rating', value: `${avgRating} ★`, icon: Star, iconTone: 'amber', color: 'text-amber-500', bg: 'bg-amber-50 border-amber-100' },
+              { label: 'Total Course Reviews', value: totalReviews, icon: MessageSquare, iconTone: 'indigo', color: 'text-indigo-600', bg: 'bg-indigo-50 border-indigo-100' },
+              { label: 'Low Rating Flagged', value: poorReviews, icon: AlertCircle, iconTone: 'rose', color: 'text-rose-500', bg: 'bg-rose-50 border-rose-100' }
             ].map((stat, i) => (
               <div key={i} className={`bg-white rounded-2xl p-5 border shadow-sm flex items-center gap-3.5 ${stat.bg}`}>
-                <div className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xl shrink-0 border bg-white ${stat.color}`}>{stat.icon}</div>
+                <div aria-hidden="true" data-icon-tone={stat.iconTone} className={`premium-card-icon w-11 h-11 rounded-2xl flex items-center justify-center text-xl shrink-0 border bg-white ${stat.color}`}><stat.icon className="w-6 h-6" strokeWidth={2.2} /></div>
                 <div>
                   <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{stat.label}</p>
                   <p className="text-2xl font-black text-gray-900 leading-tight mt-0.5">{stat.value}</p>
@@ -1613,7 +1667,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
           ) : (
             <div className="bg-white/80 backdrop-blur-xl rounded-3xl border border-white/50 shadow-[0_4px_20px_rgba(0,0,0,0.04)] overflow-hidden">
               <div className="overflow-x-auto">
-                <table className="min-w-full">
+                <table className="w-full min-w-[900px]">
                   <thead>
                     <tr className="bg-gradient-to-r from-indigo-50 to-purple-50 border-b border-gray-100">
                       <th className="text-left text-[11px] font-bold text-gray-600 uppercase tracking-wider px-6 py-5">Course</th>
@@ -1627,6 +1681,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                   <tbody className="divide-y divide-gray-100">
                     {paginatedCourses.map((course, idx) => {
                       const videoCount = (course.videos || []).length;
+                      const review = reviewSummary(course);
                       const pdfCount = (course.pdfs || []).length;
                       const statusColor = course.status === 'Approved'
                         ? 'bg-emerald-100 text-emerald-700'
@@ -1717,11 +1772,21 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                             <span className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded-lg ${statusColor}`}>
                               {course.status || 'Draft'}
                             </span>
+                            {(review.updates || review.failed || review.rejected || reviewing === course.id) && (
+                              <p className="mt-1 text-xs text-gray-500" role="status">
+                                {reviewing === course.id ? 'Submitting…' : review.failed ? 'Media upload failed' :
+                                  review.updates ? review.pending + ' awaiting review' : 'Rejected content'}
+                              </p>
+                            )}
                           </td>
 
                           {/* Actions */}
                           <td className="px-5 py-4">
-                            <div className="flex items-center justify-end gap-1">
+                            <fieldset disabled={reviewing === course.id} className="flex items-center justify-end gap-1">
+                              {editableDraft(course, user.uid) && course.updatedAt?.isEqual && (
+                                <button type="button" onClick={() => openDraft(course)} disabled={!!reviewing}
+                                  className="p-2 text-xs font-bold text-orange-600 whitespace-nowrap">Edit draft</button>
+                              )}
                               <button
                                 onClick={() => openMediaPanel(course.id, 'videos')}
                                 title="Add Videos"
@@ -1736,13 +1801,14 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                               >
                                 <FileText className="w-4 h-4" />
                               </button>
-                              {course.status !== 'Pending Review' && course.status !== 'Approved' && (
+                              {!review.submitted && course.status !== 'Approved' && (
                                 <button
+                                  disabled={!!reviewing}
                                   onClick={() => handleSubmitCourseForReview(course.id)}
-                                  title="Submit for Review"
+                                  aria-label="Submit for review" title="Submit for Review"
                                   className="p-2 rounded-xl hover:bg-amber-50 text-gray-400 hover:text-amber-500 transition-colors"
                                 >
-                                  <Upload className="w-4 h-4" />
+                                  <span className="inline-flex items-center gap-1 text-xs font-bold whitespace-nowrap"><Upload className="w-4 h-4" />Submit</span>
                                 </button>
                               )}
                               <button
@@ -1761,7 +1827,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
-                            </div>
+                            </fieldset>
                           </td>
                         </motion.tr>
                       );
@@ -1887,7 +1953,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
             {/* Total Earnings Card */}
             <div className="bg-white rounded-2xl p-6 border border-gray-100 shadow-[0_4px_20px_rgba(0,0,0,0.03)] hover:shadow-md hover:border-orange-200 transition-all duration-300 flex flex-col justify-between">
               <div className="flex items-center justify-between">
-                <div className="w-12 h-12 bg-orange-50 text-orange-500 rounded-xl flex items-center justify-center">
+                <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-12 h-12 bg-orange-50 text-orange-500 rounded-xl flex items-center justify-center">
                   <TrendingUp className="w-6 h-6" />
                 </div>
                 <span className="text-[10px] bg-orange-50 text-orange-600 px-2.5 py-1 rounded-md font-bold uppercase tracking-wider">Take Home</span>
@@ -1901,7 +1967,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
             {/* Commission Cuts Card */}
             <div className="bg-white rounded-2xl p-6 border border-gray-100 shadow-[0_4px_20px_rgba(0,0,0,0.03)] hover:shadow-md hover:border-rose-200 transition-all duration-300 flex flex-col justify-between">
               <div className="flex items-center justify-between">
-                <div className="w-12 h-12 bg-rose-50 text-rose-500 rounded-xl flex items-center justify-center">
+                <div aria-hidden="true" data-icon-tone="rose" className="premium-card-icon w-12 h-12 bg-rose-50 text-rose-500 rounded-xl flex items-center justify-center">
                   <TrendingDown className="w-6 h-6 animate-bounce" style={{ animationDuration: '3s' }} />
                 </div>
                 <span className="text-[10px] bg-rose-50 text-rose-600 px-2.5 py-1 rounded-md font-bold uppercase tracking-wider">Platform Cut</span>
@@ -1915,7 +1981,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
             {/* Withdrawn Card */}
             <div className="bg-white rounded-2xl p-6 border border-gray-100 shadow-[0_4px_20px_rgba(0,0,0,0.03)] hover:shadow-md hover:border-blue-200 transition-all duration-300 flex flex-col justify-between">
               <div className="flex items-center justify-between">
-                <div className="w-12 h-12 bg-blue-50 text-blue-500 rounded-xl flex items-center justify-center">
+                <div aria-hidden="true" data-icon-tone="blue" className="premium-card-icon w-12 h-12 bg-blue-50 text-blue-500 rounded-xl flex items-center justify-center">
                   <CheckCircle2 className="w-6 h-6" />
                 </div>
                 <span className="text-[10px] bg-blue-50 text-blue-600 px-2.5 py-1 rounded-md font-bold uppercase tracking-wider">Cleared</span>
@@ -2145,7 +2211,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
               <div className="bg-white rounded-[2rem] border border-gray-100 shadow-[0_4px_24px_rgba(0,0,0,0.02)] overflow-hidden">
                 <div className="p-6 border-b border-gray-50 flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 bg-gray-50 rounded-xl flex items-center justify-center text-gray-400">
+                    <div aria-hidden="true" data-icon-tone="indigo" className="premium-card-icon w-10 h-10 bg-gray-50 rounded-xl flex items-center justify-center text-gray-400">
                       <History className="w-5 h-5" />
                     </div>
                     <h3 className="text-lg font-black text-gray-900">Transaction History</h3>
@@ -2310,7 +2376,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                     {profileData.bankAccount && (
                       <div className="bg-gray-50/50 p-4 rounded-2xl border border-gray-100 flex items-center justify-between">
                         <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 bg-indigo-50 text-indigo-500 rounded-xl flex items-center justify-center shrink-0">
+                          <div aria-hidden="true" data-icon-tone="indigo" className="premium-card-icon w-10 h-10 bg-indigo-50 text-indigo-500 rounded-xl flex items-center justify-center shrink-0">
                             <Building className="w-5 h-5" />
                           </div>
                           <div>
@@ -2329,7 +2395,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                     {profileData.upiId && (
                       <div className="bg-gray-50/50 p-4 rounded-2xl border border-gray-100 flex items-center justify-between">
                         <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 bg-orange-50 text-orange-500 rounded-xl flex items-center justify-center shrink-0">
+                          <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 bg-orange-50 text-orange-500 rounded-xl flex items-center justify-center shrink-0">
                             <Wallet className="w-5 h-5" />
                           </div>
                           <div>
@@ -2702,7 +2768,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
 
                   <div className="py-6 space-y-4 text-xs">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-xl bg-orange-50/70 flex items-center justify-center text-orange-600">
+                      <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-8 h-8 rounded-xl bg-orange-50/70 flex items-center justify-center text-orange-600">
                         <Mail className="w-4 h-4" />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -2712,7 +2778,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                     </div>
 
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-xl bg-orange-50/70 flex items-center justify-center text-orange-600">
+                      <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-8 h-8 rounded-xl bg-orange-50/70 flex items-center justify-center text-orange-600">
                         <Phone className="w-4 h-4" />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -2791,7 +2857,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                       className="bg-white rounded-[2rem] p-8 border border-gray-100 shadow-[0_8px_30px_rgb(0,0,0,0.01)] space-y-6"
                     >
                       <div className="flex items-center gap-3 border-b border-gray-50 pb-5">
-                        <div className="w-11 h-11 bg-orange-50 rounded-xl flex items-center justify-center text-orange-500">
+                        <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-11 h-11 bg-orange-50 rounded-xl flex items-center justify-center text-orange-500">
                           <User className="w-5.5 h-5.5" />
                         </div>
                         <div>
@@ -2885,7 +2951,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                       className="bg-white rounded-[2rem] p-8 border border-gray-100 shadow-[0_8px_30px_rgb(0,0,0,0.01)] space-y-6"
                     >
                       <div className="flex items-center gap-3 border-b border-gray-50 pb-5">
-                        <div className="w-11 h-11 bg-orange-50 rounded-xl flex items-center justify-center text-orange-500">
+                        <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-11 h-11 bg-orange-50 rounded-xl flex items-center justify-center text-orange-500">
                           <Building className="w-5.5 h-5.5" />
                         </div>
                         <div>
@@ -3307,21 +3373,21 @@ export default function StaffPortal({ user, onLogout, tickets }) {
             <div className="flex items-center gap-4 px-6 py-5 bg-white border-b border-gray-100">
               <button
                 disabled={isSaving || preparingThumbnail}
-                onClick={() => setIsCreateCourseModalOpen(false)}
+                onClick={closeCourseForm}
                 className="p-2 hover:bg-gray-50 rounded-xl transition-colors"
               >
                 <ArrowLeft className="w-5 h-5 text-gray-700" />
               </button>
-              <h3 className="text-xl font-black text-gray-900">Create Course</h3>
+              <h3 className="text-xl font-black text-gray-900">{editingDraft ? 'Edit Draft' : 'Create Course'}</h3>
             </div>
 
             {/* Form Body */}
-            <div className="flex-1 overflow-y-auto px-6 py-8 bg-[#f8fafc]">
+            <fieldset disabled={isSaving} className="min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-8 bg-[#f8fafc]">
               <div className="max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
                 
                 {/* Left Column — Course Metadata & Pricing */}
                 <div className="space-y-6">
-                  {/* Course Title */}
+                  <p className="text-sm text-slate-500">Title and category are required. {editingDraft ? 'Save changes, then submit from My Courses.' : 'Save a draft to finish later or submit for review.'}</p>
                   <div className="space-y-2 bg-white rounded-3xl p-6 border border-slate-150 shadow-sm">
                     <label className="text-xs font-black text-slate-400 uppercase tracking-widest block mb-1">Course Title</label>
                     <input
@@ -3434,7 +3500,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                           const thumbnail = await prepareCreationImage(file, 720);
                           setNewCourseForm(prev => ({ ...prev, thumbnail, thumbnailFile: file }));
                         } catch {
-                          alert('Could not read that thumbnail. Choose a valid JPG, PNG or WebP image.');
+                          notify('Choose a valid JPG, PNG or WebP thumbnail.', 'error');
                         } finally {
                           setPreparingThumbnail(false);
                         }
@@ -3467,8 +3533,8 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                       className="w-full flex items-center justify-between p-6 hover:bg-slate-50/50 transition-colors text-left"
                     >
                       <div className="flex items-center gap-4">
-                        <div className="w-12 h-12 bg-orange-100 rounded-2xl flex items-center justify-center text-orange-500">
-                          <span className="text-xl">📋</span>
+                        <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-12 h-12 bg-orange-100 rounded-2xl flex items-center justify-center text-orange-500">
+                          <ClipboardList className="w-6 h-6" strokeWidth={2.2} />
                         </div>
                         <div>
                           <h4 className="text-base font-bold text-slate-800">Assessment Questions</h4>
@@ -3621,26 +3687,26 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                 </div>
 
               </div>
-            </div>
+            </fieldset>
 
             {/* Bottom Buttons */}
-            <div className="px-6 py-5 bg-white border-t border-gray-100 flex gap-4">
+            <div className="px-3 py-3 sm:px-6 sm:py-5 bg-white border-t border-gray-100 flex gap-4">
               <button
                 type="button"
                 onClick={() => handleCreateCourse('Draft')}
                 disabled={isSaving || preparingThumbnail}
                 className="flex-1 py-4 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-500 text-white font-bold shadow-lg shadow-indigo-200 transition-all active:scale-95"
               >
-                Save Draft
+                {preparingThumbnail ? 'Preparing thumbnail…' : savingAction === 'Draft' ? 'Saving…' : editingDraft ? 'Save changes' : 'Save Draft'}
               </button>
-              <button
+              {!editingDraft && <button
                 type="button"
                 onClick={() => handleCreateCourse('Pending Review')}
                 disabled={isSaving || preparingThumbnail}
                 className="flex-1 py-4 rounded-2xl bg-gradient-to-r from-orange-500 to-orange-400 text-white font-bold shadow-lg shadow-orange-200 transition-all active:scale-95"
               >
-                Submit
-              </button>
+                {savingAction === 'Pending Review' ? 'Submitting…' : 'Submit for review'}
+              </button>}
             </div>
           </motion.div>
         </div>
@@ -3680,11 +3746,10 @@ export default function StaffPortal({ user, onLogout, tickets }) {
         const allUploads = [...courseVideos, ...coursePdfs, ...courseImages, ...courseAchievements];
 
         const handleUploadMedia = async () => {
-          if (!mediaTitle.trim() && selectedMediaFiles.length === 0 && !mediaUrl.trim()) {
-            alert('Please enter a title or select a file/url');
-            return;
-          }
-
+          if (mediaLock.current) return;
+          const problem = mediaProblem(mediaContentType, selectedMediaFiles, mediaUrl);
+          if (problem) return notify(problem, 'error');
+          if (navigator.onLine === false) return notify('Reconnect before uploading.', 'error');
           const courseRef = doc(db, dbNodes.courses, mediaPanel.courseId);
           const targetCourse = courses.find(c => c.id === mediaPanel.courseId);
           if (!targetCourse) return;
@@ -3694,26 +3759,27 @@ export default function StaffPortal({ user, onLogout, tickets }) {
           const updatedImages = [...(targetCourse.images || [])];
           const updatedAchievements = [...(targetCourse.achievements || [])];
 
+          let fileNumber = 0;
           const uploadFile = async (file, folder) => {
-            try {
-              if (mediaContentType === 'video') {
-                // Videos must go through Bunny Stream (not storage)
-                const result = await uploadToBunnyStream(file, mediaTitle.trim() || file.name, undefined, (percent) => {
-                  console.log('Bunny stream upload progress:', percent);
-                });
-                return result.embedUrl || result.url || result.playbackUrl || '';
-              }
-
-              const { cdnUrl } = await uploadToBunny(file, `bharatm_library/${folder}`, (percent) => {
-                console.log('Bunny upload progress:', percent);
-              });
-              return cdnUrl;
-            } catch (uploadErr) {
-              console.error(uploadErr);
-              throw uploadErr;
+            fileNumber++;
+            const label = 'Uploading ' + fileNumber + ' of ' + selectedMediaFiles.length;
+            const progress = percent => setUploadState({
+              label: percent === 100 ? 'Waiting for upload confirmation…' : label,
+              percent
+            });
+            progress(0);
+            if (mediaContentType === 'video') {
+              const result = await uploadToBunnyStream(file, mediaTitle.trim() || file.name, undefined, progress);
+              const url = result.embedUrl || result.url || result.playbackUrl;
+              if (!url) throw Error('No playback URL');
+              return url;
             }
+            const { cdnUrl } = await uploadToBunny(file, `bharatm_library/${folder}`, progress);
+            return cdnUrl;
           };
 
+          mediaLock.current = true;
+          let saving = false;
           try {
             if (mediaContentType === 'video') {
               let nextVideoOrder = getNextMediaOrder(updatedVideos);
@@ -3721,6 +3787,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                 for (const file of selectedMediaFiles) {
                   const cdnUrl = await uploadFile(file, 'videos');
                   const playable = normalizeSavedVideoUrl(cdnUrl);
+                  if (!playable) throw Error('No playback URL');
                   const itemOrder = nextVideoOrder++;
 
                   const newItem = {
@@ -3757,6 +3824,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
               } else if (mediaUrl.trim()) {
                   // If user pasted a GUID or URL, resolve to a playable URL
                   const resolved = resolveBunnyVideoUrl(mediaUrl.trim());
+                  if (!resolved) throw Error('Invalid video URL');
                   const itemOrder = nextVideoOrder++;
 
                   const newItem = {
@@ -3843,6 +3911,8 @@ export default function StaffPortal({ user, onLogout, tickets }) {
               if (mediaContentType === 'achievement') updatedAchievements.push(newItem);
             }
 
+            saving = true;
+            setUploadState({ label: 'Saving course content…' });
             await upload.commit({
               hasPendingContent: true,
               contentApprovalStatus: 'pending'
@@ -3856,9 +3926,12 @@ export default function StaffPortal({ user, onLogout, tickets }) {
             setMediaTitle('');
             setMediaUrl('');
             setSelectedMediaFiles([]);
+            notify('Course content saved and pending review.');
           } catch (err) {
-            console.error(err);
-            alert('Failed to upload media: ' + (err.message || err));
+            notify(saving ? saveError(err, 'save course content') : mediaError(err), 'error');
+          } finally {
+            mediaLock.current = false;
+            setUploadState(null);
           }
         };
 
@@ -3898,9 +3971,9 @@ export default function StaffPortal({ user, onLogout, tickets }) {
               className="flex flex-col h-full"
             >
               {/* ── Top Header Bar ── */}
-              <div className="flex-shrink-0 bg-white border-b border-gray-100 h-16 px-8 flex items-center gap-4 shadow-sm">
+              <div className="flex-shrink-0 bg-white border-b border-gray-100 h-16 px-3 sm:px-8 flex items-center gap-4 shadow-sm">
                 <button
-                  onClick={closeMediaPanel}
+                  disabled={!!uploadState} onClick={closeMediaPanel} aria-label="Back to courses"
                   className="w-9 h-9 rounded-xl bg-gray-50 hover:bg-gray-100 flex items-center justify-center transition-colors flex-shrink-0"
                 >
                   <ArrowLeft className="w-5 h-5 text-gray-600" />
@@ -3916,12 +3989,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                   </div>
                 </div>
                 <div className="ml-auto flex items-center gap-3">
-                  <div className="flex items-center gap-2 bg-gray-50 border border-gray-100 rounded-xl px-3 py-1.5">
-                    <div className="w-20 h-1.5 bg-gray-200 rounded-full overflow-hidden">
-                      <div className="h-full bg-orange-400 rounded-full transition-all" style={{ width: `${Math.min((totalUploads / 5) * 100, 100)}%` }} />
-                    </div>
-                    <span className="text-xs font-medium text-gray-500">{totalUploads}/5</span>
-                  </div>
+                  <span className="hidden sm:inline text-xs font-medium text-gray-500">{totalUploads} uploaded</span>
                   <span className={`px-3 py-1.5 text-xs font-medium rounded-xl border ${
                     currentCourse.status === 'Approved' ? 'bg-emerald-50 text-emerald-600 border-emerald-100'
                     : currentCourse.status === 'Pending Review' ? 'bg-amber-50 text-amber-600 border-amber-100'
@@ -3935,14 +4003,14 @@ export default function StaffPortal({ user, onLogout, tickets }) {
 
                 {/* LEFT — Upload Form Panel */}
                 <div className="w-full md:w-96 flex-shrink-0 bg-white border-b md:border-b-0 md:border-r border-slate-100 flex flex-col md:overflow-y-auto shadow-sm">
-                  <div className="p-7 space-y-6">
+                  <fieldset disabled={!!uploadState} className="min-w-0 p-4 sm:p-7 space-y-6">
                     <div>
                       <h2 className="text-lg font-black text-slate-800 leading-tight">Add Content</h2>
                       <p className="text-xs font-semibold text-slate-400 mt-1 leading-normal">Upload videos, lectures or reference notes to this course.</p>
                     </div>
 
                     {/* Content Type Tabs */}
-                    <div className="flex bg-slate-50 border border-slate-100 rounded-2xl p-1 gap-1">
+                    <div className="flex flex-wrap bg-slate-50 border border-slate-100 rounded-2xl p-1 gap-1">
                       {[
                         { type: 'video', icon: Video, label: 'Video' },
                         { type: 'pdf', icon: FileText, label: 'PDF' },
@@ -3982,7 +4050,14 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                         <input type="file" className="hidden"
                           accept={mediaContentType === 'video' ? 'video/*' : (mediaContentType === 'pdf' ? 'application/pdf' : (mediaContentType === 'achievement' ? 'application/pdf,image/*,application/zip' : 'image/*'))}
                           multiple={mediaContentType === 'video'}
-                          onChange={e => setSelectedMediaFiles(Array.from(e.target.files || []))}
+                          onChange={e => {
+                            const files = Array.from(e.target.files || []);
+                            e.target.value = '';
+                            if (files.length) {
+                              setSelectedMediaFiles(files);
+                              setMediaUrl('');
+                            }
+                          }}
                         />
                         {selectedMediaFiles.length > 0 ? (
                           <div className="text-center px-4">
@@ -4015,8 +4090,8 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                           <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">or paste URL</span>
                           <div className="flex-1 h-px bg-slate-100" />
                         </div>
-                        <input type="text" value={mediaUrl} onChange={e => setMediaUrl(e.target.value)}
-                          placeholder="Bunny video ID or CDN URL"
+                        <input type="text" disabled={selectedMediaFiles.length > 0} value={mediaUrl} onChange={e => setMediaUrl(e.target.value)}
+                          placeholder={selectedMediaFiles.length ? 'Remove files to paste a link' : 'Bunny video ID or CDN URL'}
                           className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm font-semibold text-slate-800 placeholder:text-slate-300 outline-none focus:border-orange-400 focus:bg-white focus:ring-4 focus:ring-orange-100/40 transition-all shadow-sm"
                         />
                       </div>
@@ -4038,14 +4113,25 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                       </div>
                     </div>
 
-                    {/* Upload Button */}
+                    {uploadState && (
+                      <div role="status" className="space-y-2 text-sm font-bold text-slate-700">
+                        <p>{uploadState.label} {uploadState.percent != null && uploadState.percent + '%'}</p>
+                        {uploadState.percent != null && (
+                          <div role="progressbar" aria-label="File transfer" aria-valuenow={uploadState.percent}
+                            className="h-2 overflow-hidden rounded-full bg-gray-200">
+                            <div className="h-full bg-orange-400 transition-all" style={{ width: uploadState.percent + '%' }} />
+                          </div>
+                        )}
+                        <p className="text-xs text-slate-500">Keep this page open until the content is saved.</p>
+                      </div>
+                    )}
                     <button type="button" onClick={handleUploadMedia}
                       className="w-full flex items-center justify-center gap-2 py-4 bg-orange-500 hover:bg-orange-600 text-white text-sm font-bold rounded-xl transition-all active:scale-[0.98] shadow-md shadow-orange-150 hover:shadow-lg hover:-translate-y-0.5"
                     >
                       <Upload className="w-4 h-4" />
-                      Upload {mediaContentType === 'video' ? 'Video' : (mediaContentType === 'pdf' ? 'PDF' : (mediaContentType === 'achievement' ? 'Achievement' : 'Image'))}
+                      {uploadState ? 'Please wait…' : 'Upload '} {!uploadState && (mediaContentType === 'video' ? 'Video' : (mediaContentType === 'pdf' ? 'PDF' : (mediaContentType === 'achievement' ? 'Achievement' : 'Image')))}
                     </button>
-                  </div>
+                  </fieldset>
                 </div>
 
                 {/* RIGHT — Uploads List */}
@@ -4171,10 +4257,10 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                                       </td>
                                       <td className="px-5 py-4">
                                         <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border ${
-                                          item.status === 'Approved' ? 'bg-emerald-50 border-emerald-100 text-emerald-600' : item.status === 'Rejected' ? 'bg-red-50 border-red-100 text-red-500' : 'bg-amber-50 border-amber-100 text-amber-600'
+                                          materialStatus(item) === 'Approved' ? 'bg-emerald-50 border-emerald-100 text-emerald-600' : materialStatus(item) === 'Rejected' ? 'bg-red-50 border-red-100 text-red-500' : 'bg-amber-50 border-amber-100 text-amber-600'
                                         }`}>
-                                          <span className={`w-1.5 h-1.5 rounded-full ${item.status === 'Approved' ? 'bg-emerald-500' : item.status === 'Rejected' ? 'bg-red-500' : 'bg-amber-500'}`} />
-                                          {item.status === 'Approved' ? 'Approved' : item.status === 'Rejected' ? 'Rejected' : 'Pending'}
+                                          <span className={`w-1.5 h-1.5 rounded-full ${materialStatus(item) === 'Approved' ? 'bg-emerald-500' : materialStatus(item) === 'Rejected' ? 'bg-red-500' : 'bg-amber-500'}`} />
+                                          {materialStatus(item)}
                                         </span>
                                       </td>
                                       <td className="px-6 py-4">
@@ -4187,7 +4273,7 @@ export default function StaffPortal({ user, onLogout, tickets }) {
                                             <a href={item.url} target="_blank" rel="noopener noreferrer"
                                               className="px-3 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-150 text-slate-600 text-xs font-bold rounded-lg transition-all">Open</a>
                                           )}
-                                          <button onClick={() => handleRemoveMedia(item.id, item.contentType)}
+                                          <button disabled={!!uploadState} onClick={() => handleRemoveMedia(item.id, item.contentType)}
                                             className="p-1.5 rounded-lg hover:bg-red-50 text-slate-300 hover:text-red-500 transition-colors opacity-0 group-hover:opacity-100"
                                             title="Delete Content"
                                           >

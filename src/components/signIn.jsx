@@ -20,7 +20,7 @@ function loginError(code) {
   if (['auth/invalid-credential', 'auth/invalid-login-credentials', 'auth/wrong-password', 'auth/user-not-found'].includes(code)) {
     return 'Firebase could not verify this email and password. Check the email or select Forgot password? to reset your password.';
   }
-  return messages[code] || 'Sign-in service error (' + (code || 'unknown') + '). Please contact your administrator.';
+  return messages[code] || 'Sign-in is unavailable. Try again or contact your administrator.';
 }
 
 export default function SignIn({ onSwitch, onLoginSuccess }) {
@@ -28,12 +28,21 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
   const phone = useTrainerPhone(phoneNumber, onLoginSuccess);
   const { showOtp, resetPhone } = phone;
   const [adminBusy, setIsLoading] = useState(false);
-  const isLoading = adminBusy || phone.busy;
+  const isLoading = Boolean(adminBusy || phone.busy);
 
   // Secret Admin Login States
   const [isAdminMode, setIsAdminMode] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [resetNotice, setResetNotice] = useState('');
+  const [visible, setVisible] = useState(false);
+  const clearFeedback = () => { phone.setError(''); setResetNotice(''); };
+  const changeMode = admin => {
+    clearFeedback();
+    setVisible(false);
+    setIsAdminMode(admin);
+    resetPhone();
+  };
 
 
   const requestReset = async event => {
@@ -42,13 +51,14 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
     if (!field.reportValidity()) return;
     const address = field.value.trim().toLowerCase();
     if (!window.confirm('Send a password reset link to ' + address + '?')) return;
-    setIsLoading(true);
+    clearFeedback();
+    setIsLoading('Sending reset link…');
     try {
       await sendPasswordResetEmail(auth, address);
       setPassword('');
-      alert('If this email has a password account, check your inbox and spam folder for a reset link. Then sign in with your new password.');
+      setResetNotice('If this account uses a password, check your inbox and spam folder for the reset link.');
     } catch (error) {
-      alert(loginError(error.code));
+      phone.setError(loginError(error.code));
     } finally {
       setIsLoading(false);
     }
@@ -59,24 +69,31 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
 
     if (isLoading) return;
     if (!isAdminMode) return phone.submitPhone();
-    setIsLoading(true);
+    clearFeedback();
+    if (navigator.onLine === false) return phone.setError('You are offline. Reconnect and try again.');
+    setIsLoading('Signing in…');
 
     if (!auth || !db) {
-      alert("Firebase is not initialized. Please ensure that all Firebase keys (VITE_FIREBASE_API_KEY, VITE_FIREBASE_PROJECT_ID, etc.) are correctly set in your Vercel Environment Variables.");
+      phone.setError('Sign-in is unavailable. Contact your administrator.');
       setIsLoading(false);
       return;
     }
 
-    let signedIn = false;
+    let signedInUid = null;
     try {
       // Read the displayed values, including browser password-manager autofill.
       const fields = new FormData(e.currentTarget);
-      await signInWithEmailAndPassword(auth, fields.get('email').trim().toLowerCase(), fields.get('password'));
-      signedIn = true;
+      const result = await signInWithEmailAndPassword(auth, fields.get('email').trim().toLowerCase(), fields.get('password'));
+      signedInUid = result.user.uid;
+      setIsLoading('Checking portal access…');
       const profile = await emailProfile(auth, db);
+      if (auth.currentUser?.uid !== result.user.uid || profile.uid !== result.user.uid) {
+        signedInUid = null;
+        return phone.setError('The signed-in account changed. Please sign in again.');
+      }
       onLoginSuccess?.(profile);
     } catch (error) {
-      if (signedIn) await signOut(auth).catch(() => console.warn('Sign-out failed'));
+      if (signedInUid && auth.currentUser?.uid === signedInUid) await signOut(auth).catch(() => console.warn('Sign-out failed'));
       const message = {
         'portal/missing': 'Login verified. No portal profile is linked to this account. Ask your administrator to restore the profile.',
         'portal/blocked': 'This account is blocked. Contact your administrator.',
@@ -85,7 +102,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
         unavailable: 'The account service is unavailable. Please try again shortly.',
         'permission-denied': 'Your login was verified, but access to the portal was denied. Contact your administrator.'
       }[error.code];
-      alert(message || (signedIn
+      phone.setError(message || (signedInUid
         ? 'Your login was verified. Ask your administrator to check your role and active account link.'
         : loginError(error.code)));
     } finally {
@@ -104,8 +121,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
             type="button"
             onDoubleClick={() => {
               if (isLoading) return;
-              setIsAdminMode(prev => !prev);
-              resetPhone();
+              changeMode(!isAdminMode);
             }}
             className="w-24 h-24 rounded-full bg-gradient-to-r from-orange-500 to-orange-300 flex items-center justify-center shadow-xl cursor-pointer transition-transform hover:scale-105 select-none"
             title="Double-click to toggle Admin Login"
@@ -115,7 +131,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
           </button>
 
           <h1 className="text-3xl font-bold text-gray-800 mt-5">
-            {isAdminMode ? "Admin & Recruiter Login" : showOtp ? "Verify OTP" : "Welcome Back"}
+            {isAdminMode ? "Admin & Company Login" : showOtp ? "Verify OTP" : "Welcome Back"}
           </h1>
 
           <p className="text-gray-500 mt-2 text-center text-sm">
@@ -132,7 +148,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
           <button
             type="button"
             disabled={isLoading}
-            onClick={() => { setIsAdminMode(false); resetPhone(); }}
+            onClick={() => changeMode(false)}
             className={`flex-1 py-2.5 rounded-xl font-bold text-xs sm:text-sm transition-all cursor-pointer ${!isAdminMode
                 ? 'bg-white text-orange-600 shadow-md'
                 : 'text-gray-600 hover:text-gray-900'
@@ -143,7 +159,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
           <button
             type="button"
             disabled={isLoading}
-            onClick={() => { setIsAdminMode(true); resetPhone(); }}
+            onClick={() => changeMode(true)}
             className={`flex-1 py-2.5 rounded-xl font-bold text-xs sm:text-sm transition-all cursor-pointer ${isAdminMode
                 ? 'bg-white text-orange-600 shadow-md'
                 : 'text-gray-600 hover:text-gray-900'
@@ -156,17 +172,21 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
         {/* CARD */}
         <form
           onSubmit={handleSubmit}
+          onChange={clearFeedback}
+          aria-busy={!!isLoading}
           className="bg-white rounded-3xl shadow-xl p-6"
         >
           {isAdminMode ? (
             <>
               {/* EMAIL */}
-              <label className="font-semibold text-gray-700 block mb-2 text-sm">
+              <label htmlFor="portal-email" className="font-semibold text-gray-700 block mb-2 text-sm">
                 Email Address
               </label>
               <div className="flex items-center bg-gray-50 border border-gray-200 rounded-2xl px-4 py-3.5 mb-4 focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-100 transition-all">
                 <input
                   type="email"
+                  id="portal-email"
+                  readOnly={!!isLoading}
                   name="email"
                   autoComplete="username"
                   required
@@ -185,7 +205,8 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
               </div>
               <div className="flex items-center bg-gray-50 border border-gray-200 rounded-2xl px-4 py-3.5 mb-6 focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-100 transition-all">
                 <input
-                  type="password"
+                  type={visible ? 'text' : 'password'}
+                  readOnly={!!isLoading}
                   id="portal-password"
                   name="password"
                   autoComplete="current-password"
@@ -195,6 +216,10 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
                   placeholder="••••••••"
                   className="bg-transparent outline-none w-full text-gray-700 text-sm"
                 />
+                <button type="button" aria-label={visible ? 'Hide password' : 'Show password'}
+                  onClick={() => setVisible(value => !value)} className="ml-2 text-sm font-semibold text-orange-700">
+                  {visible ? 'Hide' : 'Show'}
+                </button>
               </div>
             </>
           ) : !showOtp ? (
@@ -234,6 +259,8 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
           )}
 
           <div id={phone.captchaId} />
+          {phone.error && <p role="alert" className="mb-4 text-sm font-semibold text-red-600">{phone.error}</p>}
+          {resetNotice && <p role="status" className="mb-4 text-sm font-semibold text-gray-700">{resetNotice}</p>}
           {/* BUTTON */}
           <button
             type="submit"
@@ -241,7 +268,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
             className="w-full bg-gradient-to-r from-orange-500 to-orange-300 text-white py-4 rounded-2xl font-bold text-lg shadow-lg hover:opacity-90 transition"
           >
             {isLoading
-              ? "Please Wait..."
+              ? <span role="status">{adminBusy || phone.progress}</span>
               : isAdminMode
                 ? "Login to Portal"
                 : showOtp
@@ -258,7 +285,7 @@ export default function SignIn({ onSwitch, onLoginSuccess }) {
             </span>
             <button
               disabled={isLoading}
-              onClick={() => setIsAdminMode(false)}
+              onClick={() => changeMode(false)}
               className="ml-2 text-orange-500 font-bold"
             >
               Sign In with Phone

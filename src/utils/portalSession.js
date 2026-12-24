@@ -56,7 +56,14 @@ export function adminProfile(auth, db) {
 }
 
 export function saveSession(user) {
-  sessionStorage.setItem(key, JSON.stringify({ uid: user.uid, role: user.role }));
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ uid: user.uid, role: user.role }));
+    return true;
+  } catch { return false; }
+}
+
+export function clearSessionHint() {
+  try { sessionStorage.removeItem(key); } catch { /* Browser storage may be restricted. */ }
 }
 
 export async function restoreSession(auth, db) {
@@ -67,13 +74,14 @@ export async function restoreSession(auth, db) {
       ? await loadTrainer(auth, db) : await emailProfile(auth, db);
     const current = portalSession(verified);
     return current?.page === session.page && session.user.uid === verified.uid ? current : null;
-  } catch {
+  } catch (error) {
+    if (['unavailable', 'auth/network-request-failed', 'deadline-exceeded'].includes(error?.code)) throw error;
     return null;
   }
 }
 
 export async function endSession(auth) {
-  sessionStorage.removeItem(key);
-  localStorage.removeItem(key);
+  clearSessionHint();
+  try { localStorage.removeItem(key); } catch { /* Always proceed to Firebase sign-out. */ }
   if (auth) await signOut(auth);
 }

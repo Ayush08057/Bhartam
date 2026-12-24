@@ -1,3 +1,4 @@
+import { notify } from '../utils/feedback';
 import { dbNodes } from '../utils/firestoreSchema.js';
 import { mapSnapshotRows } from '../utils/collectionReads';
 import { useState, useMemo, useEffect, useRef } from 'react';
@@ -140,7 +141,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
     }
     const cleanUrl = getCleanWebsiteUrl(companyData.website);
     if (!cleanUrl) {
-      alert("No valid website URL configured for this company.");
+      notify("No valid website URL configured for this company.", 'error');
       return;
     }
     window.open(cleanUrl, '_blank', 'noopener,noreferrer');
@@ -418,7 +419,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
   const handleCreateNewJob = (e) => {
     e.preventDefault();
     if (!newJobForm.title.trim()) {
-      alert('Please enter a job title');
+      notify('Please enter a job title', 'error');
       return;
     }
     const created = {
@@ -436,12 +437,12 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
       description: `Opportunity at ${companyData.name} for passionate candidates.`
     };
     const updated = [created, ...additionalJobs];
-    setAdditionalJobs(updated);
     try {
       localStorage.setItem(`bharatam_custom_jobs_${companyData.id}`, JSON.stringify(updated));
-    } catch (e) {
-      console.warn("Could not save custom jobs", e);
+    } catch {
+      return notify('Could not save this job in this browser. Check your browser storage and retry.', 'error');
     }
+    setAdditionalJobs(updated);
     setIsPostJobOpen(false);
     setNewJobForm({
       title: '',
@@ -451,7 +452,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
       experience: 'Fresher',
       deadline: ''
     });
-    alert('New Job Opening successfully posted!');
+    notify('Job saved in this browser only. It has not been published to students.', 'info');
   };
 
   // Standard Recruitment & Hiring Process Stages
@@ -513,14 +514,14 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
       });
       return true;
     } catch {
-      alert('Could not update the application. Check company access and try again.');
+      notify('Could not update the application. Check company access and try again.', 'error');
       return false;
     }
   };
 
   const handleUpdateStatus = async (candidateId, status) => {
     if (!await handleUpdateCandidateStage(candidateId, status)) return;
-    alert(`Candidate status updated to "${status}"!`);
+    notify(`Candidate status updated to "${status}"!`);
   };
 
   const handleSubmitApplication = async (e) => {
@@ -568,11 +569,11 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
       try {
         await setDoc(doc(db, dbNodes.applications, newApplicant.id), newApplicant);
       } catch {
-        alert('Could not save this application. Check company access and try again.');
+        notify('Could not save this application. Check company access and try again.', 'error');
         return;
       }
 
-      alert(`Application submitted successfully for "${applyModalJob?.title}" at ${applyModalJob?.company}!\n\nThis application has been recorded and is now visible to both the Company Recruiter and the Admin.`);
+      notify('Application saved.');
       setApplyModalJob(null);
       resetApplicantForm();
     } finally {
@@ -817,7 +818,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 pt-4 border-t border-slate-100">
                       {/* 1. Salary Package */}
                       <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+                        <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
                           <Coins className="w-5 h-5" />
                         </div>
                         <div>
@@ -828,7 +829,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
 
                       {/* 2. Experience */}
                       <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+                        <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
                           <Briefcase className="w-5 h-5" />
                         </div>
                         <div>
@@ -839,7 +840,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
 
                       {/* 3. Job Location */}
                       <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+                        <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
                           <MapPin className="w-5 h-5" />
                         </div>
                         <div>
@@ -850,7 +851,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
 
                       {/* 4. Eligibility */}
                       <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+                        <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
                           <GraduationCap className="w-5 h-5" />
                         </div>
                         <div>
@@ -863,7 +864,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
 
                       {/* 5. Minimum Percentage */}
                       <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+                        <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
                           <Percent className="w-5 h-5" />
                         </div>
                         <div>
@@ -876,7 +877,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
 
                       {/* 6. Last Date to Apply */}
                       <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+                        <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center shrink-0">
                           <Calendar className="w-5 h-5" />
                         </div>
                         <div>
@@ -901,7 +902,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
                             : (companyData.customFields || [])
                           ).filter(cf => cf && cf.label && cf.value).map((cf, idx) => (
                             <div key={idx} className="p-3 rounded-2xl bg-orange-50/60 border border-orange-100/90 flex items-start gap-2.5 shadow-2xs">
-                              <div className="w-8 h-8 rounded-xl bg-white text-orange-600 flex items-center justify-center shrink-0 border border-orange-200/70 shadow-2xs">
+                              <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-8 h-8 rounded-xl bg-white text-orange-600 flex items-center justify-center shrink-0 border border-orange-200/70 shadow-2xs">
                                 <Sparkles className="w-4 h-4 text-orange-500" />
                               </div>
                               <div className="min-w-0">
@@ -1073,7 +1074,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
             <div className="space-y-3.5">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center font-bold">
+                  <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-9 h-9 rounded-xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center font-bold">
                     <Building2 className="w-5 h-5 text-orange-600" />
                   </div>
                   <div>
@@ -1191,7 +1192,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
                       {/* Candidate Applications Highlight Card */}
                       <div className="w-full sm:w-auto min-w-[210px] p-3 rounded-2xl bg-orange-50/70 border border-orange-200/80 flex items-center justify-between gap-3 shadow-2xs">
                         <div className="flex items-center gap-2.5">
-                          <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shadow-xs">
+                          <div aria-hidden="true" data-icon-tone="indigo" className="premium-card-icon w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shadow-xs">
                             <Users className="w-5 h-5 text-orange-400" />
                           </div>
                           <div>
@@ -1221,7 +1222,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
             <div id="job-opportunities-grid" className="space-y-4 pt-2">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-2xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center font-bold shadow-2xs">
+                  <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-2xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center font-bold shadow-2xs">
                     <Briefcase className="w-5 h-5 text-orange-600" />
                   </div>
                   <div>
@@ -2521,7 +2522,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
             >
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center font-bold">
+                  <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-9 h-9 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center font-bold">
                     <Building2 className="w-5 h-5" />
                   </div>
                   <div>
@@ -2609,7 +2610,7 @@ export default function CompanyPortal({ user, onLogout, onBack }) {
             >
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center font-bold">
+                  <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-9 h-9 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center font-bold">
                     <Plus className="w-5 h-5 stroke-[2.5]" />
                   </div>
                   <div>
@@ -2785,7 +2786,7 @@ ${studentCourses.map((crs, i) => `${i + 1}. ${typeof crs === 'string' ? crs : cr
             link.click();
             document.body.removeChild(link);
             URL.revokeObjectURL(url);
-            alert(`Resume downloaded successfully: ${resumeFileName}`);
+            notify('Candidate summary download requested as a text file.');
           };
 
           return (

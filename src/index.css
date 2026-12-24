@@ -25,3 +25,39 @@ body, html, #root {
 
 
 
+
+/* Decorative card and section-heading glyphs only; opt in at each icon badge. */
+.premium-card-icon {
+  --card-icon-from: #f97316;
+  --card-icon-to: #c2410c;
+  background: linear-gradient(135deg, var(--card-icon-from), var(--card-icon-to));
+  color: #fff;
+  border-color: var(--card-icon-to);
+  box-shadow: 0 4px 10px -5px var(--card-icon-to), inset 0 1px 0 rgb(255 255 255 / 20%);
+}
+
+.premium-card-icon[data-icon-tone="emerald"] {
+  --card-icon-from: #10b981; --card-icon-to: #047857;
+}
+.premium-card-icon[data-icon-tone="blue"] {
+  --card-icon-from: #3b82f6; --card-icon-to: #1d4ed8;
+}
+.premium-card-icon[data-icon-tone="indigo"] {
+  --card-icon-from: #6366f1; --card-icon-to: #2563eb;
+}
+.premium-card-icon[data-icon-tone="violet"] {
+  --card-icon-from: #8b5cf6; --card-icon-to: #7e22ce;
+}
+.premium-card-icon[data-icon-tone="amber"] {
+  --card-icon-from: #f59e0b; --card-icon-to: #c2410c;
+}
+.premium-card-icon[data-icon-tone="rose"] {
+  --card-icon-from: #f43f5e; --card-icon-to: #be123c;
+}
+.premium-card-icon[data-icon-tone="teal"] {
+  --card-icon-from: #14b8a6; --card-icon-to: #0f766e;
+}
+
+.premium-card-icon > svg {
+  color: #fff;
+}

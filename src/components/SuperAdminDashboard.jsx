@@ -1,3 +1,6 @@
+import { confirmedWrite, notify, saveError } from '../utils/feedback';
+import { TablePager, TableSearch } from './AdminTableControls';
+import { matchesFields, tablePage, transactionDetails } from '../utils/adminTable';
 import { useWebinars } from './useWebinars';
 import { legacyWebinars, sharedWebinars, recordingService, sharedSession, seatPatch, webinarToday, recordingLink, checkRecording } from '../utils/webinars';
 import { dbNodes } from '../utils/firestoreSchema.js';
@@ -9,6 +12,7 @@ import NotificationBell from './NotificationBell';
 import { materialStatus, needsReview, reviewPrice, reviewSummary, saveReview, validCommission } from '../utils/courseReview';
 import CourseCertificate from './CourseCertificate';
 import { Fragment, useState, useEffect, useMemo, useRef } from 'react';
+import OverviewSearch from './OverviewSearch';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard,
@@ -93,7 +97,7 @@ import {
   Key,
   MapPin,
   RotateCcw,
-  IndianRupee
+  IndianRupee, Presentation
 } from 'lucide-react';
 import { db, auth } from '../firebase';
 import { savePartner, publicCompany } from '../utils/companyAccess';
@@ -107,30 +111,33 @@ import StudentEnrollments from './StudentEnrollments';
 import ResumeViewer from './ResumeViewer';
 import ResumeChangeRequest from './ResumeChangeRequest';
 import CareerMessages from './CareerMessages';
-import { readResume } from '../utils/resumeFile';
+
 import { weeklySeries, webinarAttendees, capacityLabel } from '../utils/displayData';
 import { courseUpdates, mapSnapshotRows } from '../utils/collectionReads';
 
-import { careerApplication, careerTabs, matchesCareerTab } from '../utils/careerApplications';
+import { careerApplication, reviewHint, careerTabs, matchesCareerTab } from '../utils/careerApplications';
 
 const readRow = snapshot => ({ ...snapshot.data(), id: snapshot.id });
 const createdTime = row => row.createdAt?.toMillis?.() ?? (new Date(row.createdAt || 0).getTime() || 0);
 
 // Only the active section owns a listener. Opening a related modal keeps it
 // alive, and changing unrelated tabs never restarts the core dashboard reads.
-function useSectionRows(enabled, name, setRows, map = readRow, newestFirst = false) {
+function useSectionRows(enabled, name, setRows, map = readRow, newestFirst = false, setLoad) {
   useEffect(() => {
     if (!enabled) return;
+    setLoad?.('loading');
     const mapRows = mapSnapshotRows(map);
     return onSnapshot(collection(db, name), snapshot => {
       const rows = mapRows(snapshot);
       if (newestFirst) rows.sort((a, b) => createdTime(b) - createdTime(a));
       setRows(rows);
+      setLoad?.('ready');
     }, error => {
       console.warn('Failed to read ' + name, error);
       setRows([]);
+      setLoad?.('error');
     });
-  }, [enabled, name, setRows, map, newestFirst]);
+  }, [enabled, name, setRows, map, newestFirst, setLoad]);
 }
 
 const emptyWebinar = () => ({
@@ -165,7 +172,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const [activeTab, setActiveTab] = useState('overview');
   const [approvalTab, setApprovalTab] = useState('all'); // all, pending, approved_courses
   const [peopleTab, setPeopleTab] = useState('students'); // 'all' | 'students' | 'trainers'
-  const [peopleStatusFilter, setPeopleStatusFilter] = useState('all'); // 'all' | 'active'
+  const [peopleStatusFilter, setPeopleStatusFilter] = useState('all'); // 'all' | 'active' | 'blocked'
   const [reviewRatingFilter, setReviewRatingFilter] = useState('all'); // 'all' | 'top' | 'low'
   const [txCardFilter, setTxCardFilter] = useState('all'); // 'all' | 'top_revenue' | 'above_avg'
   const [withdrawalStatusFilter, setWithdrawalStatusFilter] = useState('all'); // 'all' | 'pending' | 'approved'
@@ -174,7 +181,24 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const [inspectActiveTab, setInspectActiveTab] = useState('courses'); // 'courses' | 'finance' | 'activity'
   const [transactionSubTab, setTransactionSubTab] = useState('transactions'); // transactions, withdrawals, trainer_wallet
   const [transactionMenuOpen, setTransactionMenuOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [tableSearch, setTableSearch] = useState({ tab: '', value: '' });
+  const searchQuery = tableSearch.tab === activeTab ? tableSearch.value : '';
+  const setSearchQuery = value => setTableSearch({ tab: activeTab, value });
+  const tableLabel = {
+    approvals: 'Search courses, trainers, categories',
+    people: 'Search people',
+    student_enrollments: 'Search enrollments',
+    transactions: 'Search students or courses',
+    withdrawals: 'Search trainers or status',
+    trainer_wallet: 'Search trainer wallets',
+  }[activeTab];
+  const [peoplePage, setPeoplePage] = useState(1);
+  const [studentLoad, setStudentLoad] = useState('loading');
+  const [userLoad, setUserLoad] = useState('loading');
+  const [withdrawalLoad, setWithdrawalLoad] = useState('loading');
+  const [walletLoad, setWalletLoad] = useState('loading');
+  const [courseError, setCourseError] = useState(false);
+  const [purchaseLoad, setPurchaseLoad] = useState('loading');
   const [expandedCourseId, setExpandedCourseId] = useState(null);
   const [selectedCourseId, setSelectedCourseId] = useState(null);
   const [materialFilter, setMaterialFilter] = useState('all');
@@ -210,6 +234,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   // Webinars state matching user mobile screenshot
   const defaultWebinarBanner = 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?q=80&w=1200&auto=format&fit=crop';
   const savingWebinar = useRef(false);
+  const writes = useRef(new Set());
+  const [savingForm, setSavingForm] = useState('');
+  const saveForm = async (key, write, success, action) => {
+    if (writes.current.has(key)) return false;
+    setSavingForm(key);
+    try {
+      return await confirmedWrite(writes.current, key, write, success, action);
+    } finally {
+      setSavingForm('');
+    }
+  };
   const [isAddWebinarOpen, setIsAddWebinarOpen] = useState(false);
   const { rows: webinarsList, error: webinarLoadError } = useWebinars(activeTab === 'webinars' || isAddWebinarOpen);
   const [webinarStatusFilter, setWebinarStatusFilter] = useState('all'); // 'all', 'live', 'upcoming', 'ended'
@@ -274,6 +309,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   const [careerSessionNotes, setCareerSessionNotes] = useState({});
   const currentNoteKey = JSON.stringify([user?.uid, selectedCareerStudentId]);
   const [careerFilterTab, setCareerFilterTab] = useState('All');
+  const [careerRetry, setCareerRetry] = useState(0);
+  const [careerPosition, setCareerPosition] = useState({});
+  const [noteKind, setNoteKind] = useState('General');
+  const careerResults = useMemo(() => activeTab === 'career_guidance'
+    ? careerStudentsList.filter(student => matchesCareerTab(student, 'All', searchQuery)) : [],
+    [activeTab, careerStudentsList, searchQuery]);
   const [isSendCareerEmailOpen, setIsSendCareerEmailOpen] = useState(false);
   const defaultCareerEmail = {
     subject: 'Career Guidance & Placement Opportunity',
@@ -458,13 +499,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   }, [approvalTab, searchQuery, coursesList.length]);
 
   useEffect(() => {
+    setPeoplePage(1);
+  }, [peopleTab, peopleStatusFilter, searchQuery]);
+
+  useEffect(() => {
     setTxPage(1);
-  }, [txStartDate, txEndDate, transactionSubTab]);
+  }, [txStartDate, txEndDate, transactionSubTab, searchQuery]);
 
   useEffect(() => {
     setWithdrawalPage(1);
     setWalletPage(1);
-  }, [transactionSubTab]);
+  }, [transactionSubTab, searchQuery]);
 
   // Lock background page scroll when modal is open so the page stays intact
   useEffect(() => {
@@ -544,7 +589,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   useSectionRows(isManageAdsOpen || activeTab === 'advertisements', dbNodes.advertisements, setAdvertisements, readRow, true);
   useSectionRows(isAddCategoryOpen || isCreateCourseOpen, dbNodes.categories, setCategoriesList, readRow, true);
   useSectionRows(isAddCategoryOpen, dbNodes.tags, setTagsList, readRow, true);
-  useSectionRows(activeTab === 'trainer_wallet', dbNodes.wallets, setTrainerWalletsList);
+  useSectionRows(activeTab === 'trainer_wallet', dbNodes.wallets, setTrainerWalletsList, readRow, false, setWalletLoad);
   useSectionRows(activeTab === 'support', dbNodes.faqs, setSupportFaqs);
   useSectionRows(activeTab === 'reviews', dbNodes.reviews, setReviewsList, readRow, true);
 
@@ -562,7 +607,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       setCareerStudentsList([]);
       setCareerLoad('error');
     });
-  }, [careerOpen, careerSubTab]);
+  }, [careerOpen, careerSubTab, careerRetry]);
   useSectionRows(activeTab === 'settings' || isAuditLogsOpen, dbNodes.audit, setAuditLogsList, readRow, true);
 
   // Fetch courses and users from Firestore real-time
@@ -570,6 +615,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     const handleCourseError = error => {
       console.error("Error fetching courses:", error);
       setCoursesList([]);
+      setCourseError(true);
       setIsLoading(false);
     };
     const updates = courseUpdates(async courseDoc => {
@@ -593,6 +639,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       return { ...mappedCourseData, ...media };
     }, applyChanges => {
       setCoursesList(applyChanges);
+      setCourseError(false);
       setIsLoading(false);
     }, handleCourseError);
     const unsubscribeCourses = onSnapshot(collection(db, dbNodes.courses), updates.next, error => {
@@ -608,19 +655,23 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     const withdrawals = mapSnapshotRows(fromDocument);
     const unsubscribeUsers = onSnapshot(collection(db, dbNodes.users), (snapshot) => {
       setUsersList(users(snapshot));
+      setUserLoad('ready');
     }, (error) => {
       console.error("Error fetching users:", error);
       setUsersList([]);
+      setUserLoad('error');
     });
 
     // Fetch learners from learners collection (for students count)
     const unsubscribeLearners = onSnapshot(collection(db, dbNodes.learners), (snapshot) => {
       setLearnersList(learners(snapshot));
+      setStudentLoad('ready');
     }, (error) => {
       console.error("Error fetching learners:", error);
       // Fallback: try to get students from bharatam_users if learners collection fails
       console.log('⚠️ Falling back to bharatam_users for student count');
       setLearnersList([]);
+      setStudentLoad('error');
     });
 
     const unsubscribePurchases = watchPurchases((source, receive) => {
@@ -628,10 +679,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       return onSnapshot(collection(db, source), snapshot => {
         const rows = purchases(snapshot);
         if (source === dbNodes.purchases) setEnrollmentPurchases(rows);
+        setPurchaseLoad('ready');
         receive(rows);
       }, error => {
         if (source === dbNodes.purchases) setEnrollmentPurchases('error');
         console.warn('Cannot read ' + source, error);
+        setPurchaseLoad('error');
         receive([]);
       });
     }, setPurchasesList);
@@ -653,9 +706,11 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
         return bT - aT;
       });
       setWithdrawalsList(data);
+      setWithdrawalLoad('ready');
     }, (err) => {
       console.error('Error fetching bharatam_withdrawal_requests:', err);
       setWithdrawalsList([]);
+      setWithdrawalLoad('error');
     });
 
     // Fetch global settings
@@ -799,7 +854,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       }, { merge: true });
       setIsEditCommissionOpen(false);
       await logAdminAction('settings', 'Global Commission Updated', 'Platform Commission', `Set default rate to ${parsed}%`);
-      alert("Global commission rate updated successfully!");
+      notify("Global commission rate updated successfully!");
     } catch (err) {
       console.error("Failed to save global commission:", err);
       alert("Failed to save commission rate: " + err.message);
@@ -823,7 +878,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       }, { merge: true });
       setIsPromoModalOpen(false);
       await logAdminAction('settings', 'Global Notification Updated', 'Promotion Banner', promoForm.enabled ? `Enabled: "${promoForm.message.trim().slice(0, 60)}"` : 'Disabled promo banner');
-      alert("Global course promotion notification settings saved successfully!");
+      notify("Global course promotion notification settings saved successfully!");
     } catch (err) {
       console.error("Failed to save global promo announcement settings:", err);
       alert("Failed to save promo: " + err.message);
@@ -1624,7 +1679,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
   const openCourses = tab => {
     setSelectedCourseId(null);
-    setSearchQuery('');
+    if (activeTab !== 'approvals') setSearchQuery('');
     setApprovalTab(tab);
     setActiveTab('approvals');
     document.querySelector('main')?.scrollTo({ top: 0 });
@@ -2131,7 +2186,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
           <section key={group.category} className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 px-5 py-4 bg-gray-50/70 border-b border-gray-100">
               <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center">
+                <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-11 h-11 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center">
                   <BookOpen className="w-5 h-5" />
                 </div>
                 <div>
@@ -2299,7 +2354,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
           <section key={category} className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
             <div className="flex items-center justify-between gap-4 px-5 py-4 bg-gray-50/70 border-b border-gray-100">
               <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center">
+                <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-11 h-11 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center">
                   <BookOpen className="w-5 h-5" />
                 </div>
                 <div>
@@ -2407,17 +2462,21 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
   };
 
   const renderTableGroupedCourseApprovalList = (coursesToRender, emptyMessage) => {
-    if (!coursesToRender || coursesToRender.length === 0) {
+    if (courseError) return <p role="alert">Could not load courses. Check your connection and permissions.</p>;
+    const matches = (coursesToRender || []).filter(course =>
+      matchesFields(searchQuery, course.title, course.trainerName || course.trainer,
+        course.subject || course.category || 'General', course.id));
+    if (!matches.length) {
       return (
         <div className="w-full bg-white rounded-2xl border border-gray-100 shadow-sm p-10 text-center">
           <BookOpen className="w-9 h-9 text-gray-200 mx-auto mb-3" />
-          <p className="text-gray-400 font-bold">{emptyMessage}</p>
+          <p className="text-gray-400 font-bold">{searchQuery.trim() ? 'No matching courses. Clear the search or choose another tab.' : emptyMessage}</p>
         </div>
       );
     }
 
     const uniqueCourses = Array.from(
-      new Map(coursesToRender.map(course => [
+      new Map(matches.map(course => [
         course.id || `${course.trainerName || 'Unknown'}-${course.title}-${course.subject || course.category || 'General'}`,
         course
       ])).values()
@@ -2433,16 +2492,13 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       if (trainerCompare !== 0) return trainerCompare;
       return (a.title || '').localeCompare(b.title || '');
     });
-    const coursesPerPage = 5;
-    const totalPages = Math.max(1, Math.ceil(sortedCourses.length / coursesPerPage));
-    const safeCoursePage = Math.min(coursePage, totalPages);
-    const startIndex = (safeCoursePage - 1) * coursesPerPage;
-    const paginatedCourses = sortedCourses.slice(startIndex, startIndex + coursesPerPage);
+    const result = tablePage(sortedCourses, coursePage, 5);
+    const { start: startIndex, rows: paginatedCourses } = result;
 
     return (
       <div className="w-full overflow-hidden bg-white rounded-xl border border-slate-200 shadow-sm">
         <div className="w-full overflow-x-auto">
-          <table className="w-full min-w-[980px] table-fixed">
+          <table className="[&_td]:align-middle [&_td]:[overflow-wrap:anywhere] w-full min-w-[980px] table-fixed">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-100">
                 <th className="w-[6%] text-left text-[10px] lg:text-[11px] font-black text-slate-500 uppercase px-3 lg:px-5 py-3.5">Sr No</th>
@@ -2533,34 +2589,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
             </tbody>
           </table>
         </div>
-        {sortedCourses.length > coursesPerPage && (
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-5 py-4 border-t border-slate-100 bg-white">
-            <p className="text-xs font-bold text-gray-400">
-              Showing {startIndex + 1}-{Math.min(startIndex + coursesPerPage, sortedCourses.length)} of {sortedCourses.length}
-            </p>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setCoursePage(page => Math.max(1, page - 1))}
-                disabled={safeCoursePage === 1}
-                className="px-3 py-1.5 rounded-lg border border-gray-200 text-xs font-black text-gray-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-gray-50"
-              >
-                Previous
-              </button>
-              <span className="px-3 py-1.5 rounded-lg bg-orange-50 text-orange-600 text-xs font-black">
-                {safeCoursePage} / {totalPages}
-              </span>
-              <button
-                type="button"
-                onClick={() => setCoursePage(page => Math.min(totalPages, page + 1))}
-                disabled={safeCoursePage === totalPages}
-                className="px-3 py-1.5 rounded-lg border border-gray-200 text-xs font-black text-gray-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-gray-50"
-              >
-                Next
-              </button>
-            </div>
-          </div>
-        )}
+        <TablePager result={result} onPage={setCoursePage} />
       </div>
     );
   };
@@ -2851,14 +2880,14 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       };
 
       await addDoc(collection(db, dbNodes.courses), newCourseData);
-      alert(thumbnailUrl.startsWith('data:image/')
+      notify(thumbnailUrl.startsWith('data:image/')
         ? 'Course published. The compressed thumbnail was saved with the course because image storage denied the upload.'
         : 'Course published successfully!');
       setIsCreateCourseOpen(false);
       setNewCourseForm({ title: '', description: '', category: '', price: '', isFree: false, thumbnail: null, thumbnailFile: null });
     } catch (err) {
       console.error(err);
-      alert("Failed to publish course: " + err.message);
+      notify(saveError(err, 'publish the course'), 'error');
     } finally {
       setPublishingCourse(false);
     }
@@ -3033,7 +3062,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
           return next;
         });
         setAdvertisements(prev => prev.map(ad => ad.id === replaceAdId ? { ...ad, imageUrl: finalImageUrl } : ad));
-        alert("Banner image updated successfully!");
+        notify("Banner image updated successfully!");
       } else {
         await addDoc(collection(db, dbNodes.advertisements), {
           title: file.name ? file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ') : 'Advertisement Banner',
@@ -3043,7 +3072,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
           isActive: true,
           createdAt: new Date().toISOString()
         });
-        alert("Advertisement added successfully!");
+        notify("Advertisement added successfully!");
       }
     } catch (err) {
       console.error(err);
@@ -3069,7 +3098,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
         status: 'active',
         createdAt: new Date().toISOString()
       });
-      alert("Advertisement added successfully!");
+      notify("Advertisement added successfully!");
       setNewAdForm({ title: '', imageUrl: '', linkUrl: '' });
       setIsAdFormOpen(false);
     } catch (err) {
@@ -3142,6 +3171,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     };
     if (!auth.currentUser) return alert('Please sign in again.');
     savingWebinar.current = true;
+    setSavingForm('webinar');
     let session;
     try {
       if (item.streamService === recordingService) {
@@ -3152,6 +3182,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       session = sharedSession(item, auth.currentUser.uid);
     } catch (error) {
       savingWebinar.current = false;
+      setSavingForm('');
       return alert(error.message);
     }
     try {
@@ -3171,11 +3202,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       } else {
         await setDoc(target, session);
       }
-      alert(isQuickPublish ? 'Webinar Quick-Published successfully!' : 'Webinar published successfully!');
+      notify('Webinar published.');
     } catch {
-      return alert('Webinar could not be published. Your entries are still here. Please retry.');
+      return notify('Webinar could not be published. Your entries are still here. Please retry.', 'error');
     } finally {
       savingWebinar.current = false;
+      setSavingForm('');
     }
     setNewWebinar(emptyWebinar());
     setWebinarStep(1);
@@ -3219,13 +3251,15 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     };
     if (savingWebinar.current) return;
     savingWebinar.current = true;
+    setSavingForm('webinar');
     try {
       await addDoc(collection(db, legacyWebinars), item);
-      alert('Webinar saved as draft successfully!');
+      notify('Webinar saved as draft successfully!');
     } catch {
-      return alert('Draft could not be saved. Please retry.');
+      return notify('Draft could not be saved. Please retry.', 'error');
     } finally {
       savingWebinar.current = false;
+      setSavingForm('');
     }
     setNewWebinar(emptyWebinar());
     setWebinarStep(1);
@@ -3371,26 +3405,12 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       status: newSubscription.status || 'Active',
       createdAt: new Date().toISOString()
     };
-    if (editingPlanId) {
-      try {
-        await updateDoc(doc(db, dbNodes.subscriptions, editingPlanId), plan);
-      } catch (err) {
-        console.warn("Firestore update failed:", err);
-      }
-      setSubscriptionsList(prev => prev.map(s => s.id === editingPlanId ? { ...s, ...plan } : s));
-      alert("Subscription plan updated successfully!");
-      setEditingPlanId(null);
-    } else {
-      try {
-        const docRef = await addDoc(collection(db, dbNodes.subscriptions), plan);
-        setSubscriptionsList(prev => [{ id: docRef.id, ...plan }, ...prev.filter(s => s.id !== docRef.id)]);
-        alert("Subscription plan created successfully!");
-      } catch (err) {
-        console.warn("Firestore save failed, saved locally:", err);
-        setSubscriptionsList(prev => [{ id: `sub-${Date.now()}`, ...plan }, ...prev]);
-        alert("Subscription plan created successfully!");
-      }
-    }
+    const saved = await saveForm('plan', () => editingPlanId
+      ? updateDoc(doc(db, dbNodes.subscriptions, editingPlanId), plan)
+      : addDoc(collection(db, dbNodes.subscriptions), plan),
+      editingPlanId ? 'Subscription plan updated.' : 'Subscription plan created.', 'save the subscription plan');
+    if (!saved) return;
+    setEditingPlanId(null);
     setNewSubscription({
       name: '',
       description: '',
@@ -3433,28 +3453,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       price: Number(plan.price) || 299,
       ribbonTag: plan.ribbonTag || ''
     };
-    try {
-      const docRef = await addDoc(collection(db, dbNodes.subscriptions), {
-        ...duplicatedPlan,
-        createdAt: serverTimestamp()
-      });
-      setSubscriptionsList(prev => [{ id: docRef.id, ...duplicatedPlan }, ...prev]);
-    } catch (err) {
-      console.warn("Firestore plan duplicate failed, saving locally:", err);
-      setSubscriptionsList(prev => [{ id: `sub-${Date.now()}`, ...duplicatedPlan }, ...prev]);
-    }
     setActivePlanMenuId(null);
-    alert(`Plan "${plan.name}" duplicated as "${duplicatedPlan.name}"!`);
+    await confirmedWrite(writes.current, 'duplicate-' + plan.id,
+      () => addDoc(collection(db, dbNodes.subscriptions), { ...duplicatedPlan, createdAt: serverTimestamp() }),
+      'Subscription plan duplicated.', 'duplicate the plan');
   };
 
   const handleTogglePlanStatus = async (id, currentStatus) => {
     const nextStatus = currentStatus === 'Active' ? 'Inactive' : 'Active';
-    try {
-      await updateDoc(doc(db, dbNodes.subscriptions, id), { status: nextStatus });
-    } catch (err) {
-      console.warn("Firestore status update failed:", err);
-    }
-    setSubscriptionsList(prev => prev.map(s => s.id === id ? { ...s, status: nextStatus } : s));
+    await confirmedWrite(writes.current, 'status-' + id,
+      () => updateDoc(doc(db, dbNodes.subscriptions, id), { status: nextStatus }),
+      'Subscription status updated.', 'change the plan status');
   };
 
   const handleToggleMemberStatus = (id) => {
@@ -3526,8 +3535,9 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     if (!confirm("Are you sure you want to delete this subscription plan?")) return;
     try {
       await deleteDoc(doc(db, dbNodes.subscriptions, id));
+      notify('Deleted the subscription plan.');
     } catch (err) {
-      console.warn("Firestore delete failed:", err);
+      return notify(saveError(err, 'delete the subscription plan'), 'error');
     }
     setSubscriptionsList(prev => prev.filter(s => s.id !== id));
   };
@@ -3547,15 +3557,9 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       status: newGuidance.status || 'Active',
       createdAt: new Date().toISOString()
     };
-    try {
-      const docRef = await addDoc(collection(db, dbNodes.guidance), item);
-      setCareerGuidanceList(prev => [{ id: docRef.id, ...item }, ...prev.filter(g => g.id !== docRef.id)]);
-      alert("Career guidance resource added successfully!");
-    } catch (err) {
-      console.warn("Firestore save failed, saved locally:", err);
-      setCareerGuidanceList(prev => [{ id: `cg-${Date.now()}`, ...item }, ...prev]);
-      alert("Career guidance resource added successfully!");
-    }
+    const saved = await saveForm('guidance', () => addDoc(collection(db, dbNodes.guidance), item),
+      'Career guidance resource saved.', 'save the guidance resource');
+    if (!saved) return;
     setNewGuidance({ title: '', mentor: '', category: 'Interview Prep', link: '', description: '', status: 'Active' });
     setIsAddGuidanceOpen(false);
   };
@@ -3564,33 +3568,13 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
     if (!confirm("Are you sure you want to delete this guidance item?")) return;
     try {
       await deleteDoc(doc(db, dbNodes.guidance, id));
+      notify('Deleted the guidance resource.');
     } catch (err) {
-      console.warn("Firestore delete failed:", err);
+      return notify(saveError(err, 'delete the guidance resource'), 'error');
     }
     setCareerGuidanceList(prev => prev.filter(g => g.id !== id));
   };
 
-
-  const handleVerifyCareerResume = async student => {
-    try {
-      await readResume(student.resume, AbortSignal.timeout(30000));
-    } catch (error) {
-      alert('Verification stopped. ' + error.message);
-      return;
-    }
-    try {
-      const ref = doc(db, dbNodes.careerApplications, student.id);
-      const saved = await runTransaction(db, async tx => {
-        const current = await tx.get(ref);
-        if (current.data()?.currentResumeUrl !== student.resume.fileUrl) return false;
-        tx.update(ref, { status: 'VERIFIED', adminFeedback: '', updatedAt: serverTimestamp() });
-        return true;
-      });
-      alert(saved ? 'Student resume marked as Verified!' : 'The resume changed. Open the latest file before verifying.');
-    } catch {
-      alert('Could not save this review. Check your connection and application permissions.');
-    }
-  };
 
   const handleSaveCareerNotepadUpdate = () => {
     if (!careerNotepadInput.trim()) {
@@ -3601,17 +3585,21 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       id: `up-${Date.now()}`,
       date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
       author: user?.fullName || 'Bharatam Admin',
+      kind: noteKind,
       note: careerNotepadInput.trim()
     };
     setCareerSessionNotes(prev => ({
       ...prev, [currentNoteKey]: [newUpdate, ...(prev[currentNoteKey] || [])]
     }));
     setCareerNotepadInput('');
+    setNoteKind('General');
+    notify('Note added for this session only.');
   };
 
   const openCareerStudent = (event, id) => {
     event.stopPropagation();
     setCareerNotepadInput('');
+    setNoteKind('General');
     setCareerEmailForm(defaultCareerEmail);
     setSelectedCareerStudentId(id);
     event.currentTarget.closest('main')?.scrollTo({ top: 0 });
@@ -3856,7 +3844,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
       upload.add(firestoreMediaDoc);
       await upload.commit();
 
-      alert("Content published successfully!");
+      notify("Content published successfully!");
       setIsUploadMediaOpen(false);
       setSelectedFile(null);
       setUploadProgress(0);
@@ -4063,6 +4051,19 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                     setTransactionMenuOpen(true);
                     setActiveTab('withdrawals');
                   }} />
+                {activeTab === 'overview' ? (
+                  <OverviewSearch items={menuItems} open={id => {
+                    setSearchQuery('');
+                    if (id === 'courses') return openCourses('approved_courses');
+                    if (id === 'webinars') setSelectedWebinarDetail(null);
+                    setActiveTab(id);
+                    document.querySelector('main')?.scrollTo({ top: 0 });
+                  }} />
+                ) : tableLabel ? (
+                  <div className="hidden lg:block">
+                    <TableSearch label={tableLabel} value={searchQuery} onChange={setSearchQuery} />
+                  </div>
+                ) : (
                 <div className="relative flex-1 md:flex-none">
                   <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                   <input
@@ -4073,6 +4074,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                     className="bg-slate-50 pl-11 pr-4 py-2.5 rounded-xl border border-slate-200 focus:border-orange-300 focus:bg-white outline-none w-full md:w-72 transition-all text-sm font-bold text-slate-900 placeholder:text-slate-400"
                   />
                 </div>
+                )}
                 <div className="flex items-center gap-3 sm:pl-4 sm:border-l border-slate-200">
                   <div className="text-right hidden sm:block">
                     <p className="text-sm font-bold text-slate-900 leading-none">{user?.fullName || "System Admin"}</p>
@@ -4095,6 +4097,11 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
           </header>
 
           <div className="px-4 sm:px-6 lg:px-8 py-6 lg:py-8 max-w-[1500px] mx-auto">
+            {tableLabel && activeTab !== 'people' && (
+              <div className="mb-4 lg:hidden">
+                <TableSearch label={tableLabel} value={searchQuery} onChange={setSearchQuery} />
+              </div>
+            )}
             <AnimatePresence mode="wait">
               {activeTab === 'overview' && (
                 <motion.div
@@ -4160,18 +4167,22 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                     };
 
                     const cards = [
-                      { id: 'earnings', title: 'Total Earnings', value: `₹${totalRevenue.toLocaleString()}`, icon: '💰', spark: weeklySeries(purchasesList, getPurchaseAmount), color: '#10b981', iconBg: 'bg-emerald-50 border-emerald-100 text-emerald-600', ringColor: 'border-emerald-400 shadow-emerald-100 ring-emerald-200 hover:border-emerald-200' },
-                      { id: 'students', title: 'Total Students', value: totalStudents, icon: '👥', spark: weeklySeries(learnersList), color: '#6366f1', iconBg: 'bg-indigo-50 border-indigo-100 text-indigo-600', ringColor: 'border-indigo-400 shadow-indigo-100 ring-indigo-200 hover:border-indigo-200' },
-                      { id: 'courses', title: 'Active Courses', value: activeCourses, icon: '📚', spark: weeklySeries(coursesList.filter(c => c.status === 'Approved')), color: '#f59e0b', iconBg: 'bg-amber-50 border-amber-100 text-amber-600', ringColor: 'border-amber-400 shadow-amber-100 ring-amber-200 hover:border-amber-200' },
-                      { id: 'enrollments', title: 'Total Enrollments', value: totalEnrollments, icon: '📊', spark: weeklySeries(enrollmentRows), color: '#8b5cf6', iconBg: 'bg-violet-50 border-violet-100 text-violet-600', ringColor: 'border-violet-400 shadow-violet-100 ring-violet-200 hover:border-violet-200' },
+                      { id: 'earnings', title: 'Total Earnings', value: `₹${totalRevenue.toLocaleString()}`, icon: Wallet, spark: weeklySeries(purchasesList, getPurchaseAmount), color: '#10b981', iconBg: 'bg-gradient-to-br from-emerald-500 to-teal-600 border-emerald-500/30 shadow-emerald-200/70', ringColor: 'border-emerald-400 shadow-emerald-100 ring-emerald-200 hover:border-emerald-200' },
+                      { id: 'students', title: 'Total Students', value: totalStudents, icon: Users, spark: weeklySeries(learnersList), color: '#6366f1', iconBg: 'bg-gradient-to-br from-indigo-500 to-blue-600 border-indigo-500/30 shadow-indigo-200/70', ringColor: 'border-indigo-400 shadow-indigo-100 ring-indigo-200 hover:border-indigo-200' },
+                      { id: 'courses', title: 'Active Courses', value: activeCourses, icon: BookOpen, spark: weeklySeries(coursesList.filter(c => c.status === 'Approved')), color: '#f59e0b', iconBg: 'bg-gradient-to-br from-amber-500 to-orange-600 border-orange-500/30 shadow-orange-200/70', ringColor: 'border-amber-400 shadow-amber-100 ring-amber-200 hover:border-amber-200' },
+                      { id: 'enrollments', title: 'Total Enrollments', value: totalEnrollments, icon: UserCheck, spark: weeklySeries(enrollmentRows), color: '#8b5cf6', iconBg: 'bg-gradient-to-br from-violet-500 to-purple-600 border-violet-500/30 shadow-violet-200/70', ringColor: 'border-violet-400 shadow-violet-100 ring-violet-200 hover:border-violet-200' },
                     ];
                     return (
                       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                        {cards.map((c, i) => {
+                        {cards.map(c => {
                           const isActive = activeOverviewCard === c.id;
+                          const chart = c.id === 'earnings' || c.id === 'students';
                           return (
-                            <div
-                              key={i}
+                            <button
+                              type="button"
+                              key={c.id}
+                              aria-pressed={chart ? isActive : undefined}
+                              aria-controls={chart ? 'overview-' + c.id : undefined}
                               onClick={() => {
                                 if (c.id === 'courses') openCourses('approved_courses');
                                 else if (c.id === 'enrollments') {
@@ -4179,19 +4190,26 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                   setActiveTab('student_enrollments');
                                   document.querySelector('main')?.scrollTo({ top: 0 });
                                 }
-                                else setActiveOverviewCard(prev => prev === c.id ? null : c.id);
+                                else {
+                                  setActiveOverviewCard(isActive ? null : c.id);
+                                  if (!isActive) document.getElementById('overview-' + c.id)?.scrollIntoView({ block: 'nearest' });
+                                }
                               }}
                               className={`bg-white rounded-2xl border shadow-sm p-5 flex items-center cursor-pointer transition-all select-none
                               ${isActive ? c.ringColor : 'border-slate-100 hover:shadow-md hover:-translate-y-0.5'}`}
                             >
-                              <div className="flex items-center gap-3.5">
-                                <div className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xl flex-shrink-0 border transition-colors ${c.iconBg}`}>{c.icon}</div>
+                              <div className="flex items-center gap-3.5 text-left">
+                                <div aria-hidden="true" className={`w-11 h-11 rounded-2xl flex items-center justify-center flex-shrink-0 border text-white shadow-sm ${c.iconBg}`}><c.icon className="w-6 h-6" strokeWidth={2.2} /></div>
                                 <div>
                                   <p className="text-[10px] font-bold text-slate-405 uppercase tracking-wider">{c.title}</p>
                                   <p className={`text-2xl font-black leading-tight mt-1 transition-colors ${isActive ? 'text-slate-950' : 'text-slate-855'}`}>{c.value}</p>
+                                  <span className="text-xs font-semibold text-orange-600">
+                                    {chart ? (isActive ? 'Clear highlight' : 'Highlight chart') :
+                                      c.id === 'courses' ? 'View approved courses' : 'View enrollments'}
+                                  </span>
                                 </div>
                               </div>
-                            </div>
+                            </button>
                           );
                         })}
                       </div>
@@ -4224,6 +4242,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       });
                       return (
                         <motion.div
+                          id="overview-earnings"
                           animate={{ borderColor: isActive ? '#f97316' : '#e2e8f0', boxShadow: isActive ? '0 4px 24px 0 #fed7aa80' : '0 1px 3px 0 #0001' }}
                           transition={{ duration: 0.3 }}
                           className="bg-white rounded-2xl border shadow-sm p-5"
@@ -4295,6 +4314,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       const yTicks = [0, Math.round(maxV * 0.33), Math.round(maxV * 0.66), maxV];
                       return (
                         <motion.div
+                          id="overview-students"
                           animate={{ borderColor: isActive ? '#f97316' : '#e2e8f0', boxShadow: isActive ? '0 4px 24px 0 #fed7aa80' : '0 1px 3px 0 #0001' }}
                           transition={{ duration: 0.3 }}
                           className="bg-white rounded-2xl border shadow-sm p-5"
@@ -4458,7 +4478,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                     const bottomStatCards = [
                       {
-                        icon: '🎓',
+                        icon: BookOpen, iconTone: 'amber',
                         label: 'Total Courses',
                         value: coursesList.length,
                         title: 'View all courses',
@@ -4470,7 +4490,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         }
                       },
                       {
-                        icon: '👥',
+                        icon: Users, iconTone: 'indigo',
                         label: 'Total Students',
                         value: totalStudents,
                         title: 'View all students',
@@ -4481,7 +4501,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         }
                       },
                       {
-                        icon: '💰',
+                        icon: Wallet, iconTone: 'emerald',
                         label: 'Total Revenue',
                         value: `₹${totalRevenue.toLocaleString()}`,
                         title: 'View platform revenue & transactions',
@@ -4490,7 +4510,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         }
                       },
                       {
-                        icon: '💸',
+                        icon: ArrowDownLeft, iconTone: 'blue',
                         label: 'Total Payouts',
                         value: `₹${totalPayouts.toLocaleString()}`,
                         title: 'View payouts & withdrawal requests',
@@ -4512,7 +4532,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           className="bg-white rounded-2xl border border-slate-100 shadow-sm p-4 flex items-center justify-between gap-3 hover:border-orange-300 hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer text-left w-full group"
                         >
                           <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-10 h-10 bg-orange-50 rounded-xl flex items-center justify-center text-xl flex-shrink-0 border border-orange-100 group-hover:scale-105 transition-transform">{s.icon}</div>
+                            <div aria-hidden="true" data-icon-tone={s.iconTone} className="premium-card-icon w-10 h-10 bg-orange-50 rounded-xl flex items-center justify-center text-xl flex-shrink-0 border border-orange-100 group-hover:scale-105 transition-transform"><s.icon className="w-5.5 h-5.5" strokeWidth={2.2} /></div>
                             <div className="min-w-0">
                               <p className="text-xs font-medium text-slate-400 group-hover:text-orange-600 transition-colors truncate">{s.label}</p>
                               <p className="text-xl font-bold text-slate-900 leading-tight truncate">{s.value}</p>
@@ -4528,9 +4548,9 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-5">
                     <h3 className="text-sm font-semibold text-slate-900 mb-4">Quick Actions</h3>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      {[{ label: 'Create Course', icon: BookOpen, bg: 'bg-orange-50', color: 'text-orange-600', border: 'border-orange-100', action: () => setIsCreateCourseOpen(true) }, { label: 'Manage Ads', icon: Megaphone, bg: 'bg-sky-50', color: 'text-sky-600', border: 'border-sky-100', action: () => setIsManageAdsOpen(true) }, { label: 'Add Category', icon: Tags, bg: 'bg-amber-50', color: 'text-amber-600', border: 'border-amber-100', action: () => setIsAddCategoryOpen(true) }, { label: 'View People', icon: Users, bg: 'bg-violet-50', color: 'text-violet-600', border: 'border-violet-100', action: () => { setActiveTab('people'); const mainEl = document.querySelector('main'); if (mainEl) mainEl.scrollTo({ top: 0, behavior: 'smooth' }); } }].map((a, i) => (
+                      {[{ label: 'Create Course', icon: BookOpen, iconTone: 'orange', bg: 'bg-orange-50', color: 'text-orange-600', border: 'border-orange-100', action: () => setIsCreateCourseOpen(true) }, { label: 'Manage Ads', icon: Megaphone, iconTone: 'blue', bg: 'bg-sky-50', color: 'text-sky-600', border: 'border-sky-100', action: () => setIsManageAdsOpen(true) }, { label: 'Add Category', icon: Tags, iconTone: 'amber', bg: 'bg-amber-50', color: 'text-amber-600', border: 'border-amber-100', action: () => setIsAddCategoryOpen(true) }, { label: 'View People', icon: Users, iconTone: 'violet', bg: 'bg-violet-50', color: 'text-violet-600', border: 'border-violet-100', action: () => { setActiveTab('people'); const mainEl = document.querySelector('main'); if (mainEl) mainEl.scrollTo({ top: 0, behavior: 'smooth' }); } }].map((a, i) => (
                         <button key={i} type="button" onClick={a.action} className={`flex items-center gap-3 px-4 py-3.5 rounded-xl border ${a.border} ${a.bg} hover:brightness-95 hover:shadow-sm hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer group`}>
-                          <div className="w-8 h-8 bg-white rounded-lg flex items-center justify-center shadow-sm flex-shrink-0 group-hover:scale-105 transition-transform"><a.icon className={`w-4 h-4 ${a.color}`} /></div>
+                          <div aria-hidden="true" data-icon-tone={a.iconTone} className="premium-card-icon w-8 h-8 bg-white rounded-lg flex items-center justify-center shadow-sm flex-shrink-0 group-hover:scale-105 transition-transform"><a.icon className={`w-4 h-4 ${a.color}`} /></div>
                           <span className={`text-sm font-medium ${a.color} text-left leading-tight`}>{a.label}</span>
                         </button>
                       ))}
@@ -4578,7 +4598,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   {selectedCourseId ? (
                     renderCourseMaterialsPage(coursesList.find(c => c.id === selectedCourseId))
                   ) : isLoading ? (
-                    <div className="py-20 text-center text-gray-400 font-bold text-lg">Loading...</div>
+                    <div role="status" className="py-20 text-center text-gray-400 font-bold text-lg">Loading courses…</div>
                   ) : (
                     <div className="w-full">
                       {approvalTab === 'all' && (
@@ -4639,7 +4659,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         value: totalUsers,
                         bg: 'bg-violet-50',
                         activeBorder: 'border-violet-400 ring-2 ring-violet-100 shadow-md',
-                        icon: '👥',
+                        icon: Users, iconTone: 'violet',
                         isActive: peopleTab === 'all' && peopleStatusFilter === 'all',
                         action: () => {
                           setPeopleTab('all');
@@ -4652,7 +4672,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         value: students.length,
                         bg: 'bg-blue-50',
                         activeBorder: 'border-blue-400 ring-2 ring-blue-100 shadow-md',
-                        icon: '🎓',
+                        icon: GraduationCap, iconTone: 'blue',
                         isActive: peopleTab === 'students' && peopleStatusFilter === 'all',
                         action: () => {
                           setPeopleTab('students');
@@ -4665,7 +4685,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         value: trainers.length,
                         bg: 'bg-orange-50',
                         activeBorder: 'border-orange-400 ring-2 ring-orange-100 shadow-md',
-                        icon: '🏫',
+                        icon: Presentation, iconTone: 'orange',
                         isActive: peopleTab === 'trainers' && peopleStatusFilter === 'all',
                         action: () => {
                           setPeopleTab('trainers');
@@ -4678,7 +4698,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         value: active,
                         bg: 'bg-emerald-50',
                         activeBorder: 'border-emerald-400 ring-2 ring-emerald-100 shadow-md',
-                        icon: '✅',
+                        icon: CheckCircle2, iconTone: 'emerald',
                         isActive: peopleStatusFilter === 'active',
                         action: () => {
                           if (peopleStatusFilter === 'active') {
@@ -4702,7 +4722,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               stat.isActive ? stat.activeBorder : 'border-gray-100 hover:border-orange-200'
                             }`}
                           >
-                            <div className={`w-11 h-11 ${stat.bg} rounded-xl flex items-center justify-center text-xl flex-shrink-0`}>{stat.icon}</div>
+                            <div aria-hidden="true" data-icon-tone={stat.iconTone} className={`premium-card-icon w-11 h-11 ${stat.bg} rounded-xl flex items-center justify-center text-xl flex-shrink-0`}><stat.icon className="w-6 h-6" strokeWidth={2.2} /></div>
                             <div className="min-w-0">
                               <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider truncate">{stat.label}</p>
                               <p className="text-2xl font-black text-gray-900 leading-tight">{stat.value}</p>
@@ -4714,7 +4734,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   })()}
 
                   {/* Header: Tabs + Search */}
-                  <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-3 flex flex-col md:flex-row items-center gap-3">
+                  <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-3 flex flex-col xl:flex-row flex-wrap items-center gap-3">
                     <div className="flex flex-wrap gap-1 bg-gray-50 p-1 rounded-xl w-full md:w-auto">
                       {[
                         { key: 'all', label: 'All Users', icon: '👥' },
@@ -4742,22 +4762,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         </button>
                       ))}
                     </div>
-                    {peopleStatusFilter === 'active' && (
-                      <button
-                        type="button"
-                        onClick={() => setPeopleStatusFilter('all')}
-                        className="px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold flex items-center gap-1.5 hover:bg-emerald-100 transition-colors cursor-pointer shrink-0"
-                        title="Clear active-only filter"
-                      >
-                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                        <span>Active Only</span>
-                        <XCircle className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    <select aria-label="Filter people by account status" value={peopleStatusFilter}
+                        onChange={event => setPeopleStatusFilter(event.target.value)}
+                        className="rounded-xl border border-gray-100 bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-700">
+                        <option value="all">All statuses</option>
+                        <option value="active">Active</option>
+                        <option value="blocked">Blocked</option>
+                    </select>
                     <div className="relative flex-1 w-full">
                       <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300" />
                       <input
-                        type="text"
+                        type="search" aria-label="Search by name, email, phone or ID"
                         placeholder={peopleTab === 'all' ? 'Search all users...' : `Search ${peopleTab}...`}
                         value={searchQuery}
                         onChange={e => setSearchQuery(e.target.value)}
@@ -4781,20 +4796,20 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                     const filtered = peopleList.filter(u => {
                       if (peopleStatusFilter === 'active' && u.isBlocked) return false;
-                      const q = searchQuery.toLowerCase();
-                      const matchesSearch = !q ||
-                        (u.fullName || u.name || '').toLowerCase().includes(q) ||
-                        (u.email || '').toLowerCase().includes(q) ||
-                        (u.phoneNumber || '').toLowerCase().includes(q);
-                      return matchesSearch;
+                      if (peopleStatusFilter === 'blocked' && !u.isBlocked) return false;
+                      return matchesFields(searchQuery, u.fullName || u.name, u.email, u.phoneNumber, u.id, u._displayRole);
                     });
+                    const result = tablePage(filtered, peoplePage);
+                    const sources = peopleTab === 'all' ? [studentLoad, userLoad] : [peopleTab === 'students' ? studentLoad : userLoad];
+                    if (sources.includes('loading')) return <p role="status">Loading people…</p>;
+                    if (sources.includes('error')) return <p role="alert">Could not load this list. Check your connection and permissions.</p>;
 
                     const avatarColors = ['bg-violet-100 text-violet-600', 'bg-blue-100 text-blue-600', 'bg-emerald-100 text-emerald-600', 'bg-amber-100 text-amber-600', 'bg-rose-100 text-rose-600', 'bg-indigo-100 text-indigo-600'];
 
                     return (
                       <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
                         <div className="overflow-x-auto">
-                          <table className="w-full min-w-[640px]">
+                          <table className="[&_td]:align-middle [&_td]:[overflow-wrap:anywhere] w-full min-w-[640px]">
                             <thead>
                               <tr className="bg-gray-50 border-b border-gray-100">
                                 <th className="text-left text-[11px] font-black text-gray-400 uppercase tracking-widest px-5 py-3.5">#</th>
@@ -4815,19 +4830,20 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                     <div className="flex flex-col items-center gap-2">
                                       <span className="text-4xl">{peopleTab === 'all' ? '👥' : peopleTab === 'students' ? '🎓' : '🏫'}</span>
                                       <p className="font-bold text-gray-400 text-sm">
-                                        No {peopleStatusFilter === 'active' ? 'active ' : ''}{peopleTab === 'all' ? 'users' : peopleTab} found
+                                        No {peopleStatusFilter === 'all' ? '' : peopleStatusFilter + ' '}{peopleTab === 'all' ? 'users' : peopleTab} found
                                       </p>
                                       {searchQuery && <p className="text-xs text-gray-300">Try a different search term</p>}
                                     </div>
                                   </td>
                                 </tr>
                               ) : (
-                                filtered.map((person, idx) => {
+                                result.rows.map((person, offset) => {
+                                  const idx = result.start + offset;
                                   const initials = (person.fullName || person.name || '?').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
                                   const colorClass = avatarColors[idx % avatarColors.length];
                                   return (
                                     <tr 
-                                      key={person.id} 
+                                      key={person._displayRole + ':' + person.id}
                                       onClick={() => {
                                         setSelectedInspectUser(person);
                                         setInspectActiveTab((person._displayRole === 'Trainer' || peopleTab === 'trainers') ? 'courses' : 'enrollments');
@@ -4930,11 +4946,11 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           </table>
                         </div>
 
-                        {/* Table Footer */}
+                        <TablePager result={result} onPage={setPeoplePage} />
                         {filtered.length > 0 && (
                           <div className="px-5 py-3 border-t border-gray-50 flex items-center justify-between bg-gray-50/40">
                             <p className="text-xs font-semibold text-gray-400">
-                              Showing <span className="font-black text-gray-600">{filtered.length}</span> {peopleTab === 'all' ? 'users' : peopleTab}
+                              Matched <span className="font-black text-gray-600">{filtered.length}</span> {peopleTab === 'all' ? 'users' : peopleTab}
                             </p>
                             <p className="text-xs font-semibold text-gray-400">
                               <span className="font-black text-emerald-600">{filtered.filter(u => !u.isBlocked).length}</span> active
@@ -4974,7 +4990,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         color: 'text-amber-500',
                         bg: 'bg-amber-50 border-amber-100',
                         activeBorder: 'border-amber-400 ring-2 ring-amber-100 shadow-md',
-                        icon: '⭐️',
+                        icon: Star, iconTone: 'amber',
                         action: () => setReviewRatingFilter(prev => prev === 'top' ? 'all' : 'top')
                       },
                       {
@@ -4984,7 +5000,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         color: 'text-indigo-600',
                         bg: 'bg-indigo-50 border-indigo-100',
                         activeBorder: 'border-indigo-400 ring-2 ring-indigo-100 shadow-md',
-                        icon: '💬',
+                        icon: MessageSquare, iconTone: 'indigo',
                         action: () => setReviewRatingFilter('all')
                       },
                       {
@@ -4994,7 +5010,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         color: 'text-rose-500',
                         bg: 'bg-rose-50 border-rose-100',
                         activeBorder: 'border-rose-400 ring-2 ring-rose-100 shadow-md',
-                        icon: '⚠️',
+                        icon: AlertCircle, iconTone: 'rose',
                         action: () => setReviewRatingFilter(prev => prev === 'low' ? 'all' : 'low')
                       }
                     ];
@@ -5012,7 +5028,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 isSelected ? stat.activeBorder : stat.bg
                               }`}
                             >
-                              <div className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xl shrink-0 border bg-white ${stat.color}`}>{stat.icon}</div>
+                              <div aria-hidden="true" data-icon-tone={stat.iconTone} className={`premium-card-icon w-11 h-11 rounded-2xl flex items-center justify-center text-xl shrink-0 border bg-white ${stat.color}`}><stat.icon className="w-6 h-6" strokeWidth={2.2} /></div>
                               <div>
                                 <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{stat.label}</p>
                                 <p className="text-2xl font-black text-slate-900 leading-tight mt-0.5">{stat.value}</p>
@@ -5555,7 +5571,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   {/* Smart Restore Feature Banner */}
                   <div className="bg-blue-50 border border-blue-200 rounded-2xl p-6">
                     <div className="flex items-start gap-4">
-                      <div className="p-3 bg-blue-100 rounded-xl">
+                      <div aria-hidden="true" data-icon-tone="blue" className="premium-card-icon p-3 bg-blue-100 rounded-xl">
                         <CheckCircle className="w-6 h-6 text-blue-600" />
                       </div>
                       <div>
@@ -5574,7 +5590,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                     {/* Create Backup */}
                     <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm flex flex-col">
                       <div className="flex items-center gap-4 mb-4">
-                        <div className="p-3 bg-indigo-50 rounded-xl">
+                        <div aria-hidden="true" data-icon-tone="indigo" className="premium-card-icon p-3 bg-indigo-50 rounded-xl">
                           <CloudUpload className="w-6 h-6 text-indigo-600" />
                         </div>
                         <div>
@@ -5609,7 +5625,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                     {/* Restore Backup */}
                     <div className="bg-white border border-orange-200 rounded-3xl p-6 shadow-sm flex flex-col">
                       <div className="flex items-center gap-4 mb-4">
-                        <div className="p-3 bg-orange-50 rounded-xl">
+                        <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon p-3 bg-orange-50 rounded-xl">
                           <Upload className="w-6 h-6 text-orange-600" />
                         </div>
                         <div>
@@ -5710,7 +5726,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         {
                           id: 'commission',
                           icon: Percent,
-                          iconBg: 'bg-orange-50',
+                          iconBg: 'bg-orange-50', iconTone: 'orange',
                           iconColor: 'text-orange-500',
                           title: 'Commission Settings',
                           desc: `${globalCommission}% platform fee on all paid courses`,
@@ -5720,7 +5736,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         {
                           id: 'policies',
                           icon: ShieldAlert,
-                          iconBg: 'bg-rose-50',
+                          iconBg: 'bg-rose-50', iconTone: 'rose',
                           iconColor: 'text-rose-500',
                           title: 'Content Policies',
                           desc: 'Update terms, conditions & guidelines',
@@ -5730,7 +5746,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         {
                           id: 'notifications',
                           icon: Bell,
-                          iconBg: 'bg-violet-50',
+                          iconBg: 'bg-violet-50', iconTone: 'violet',
                           iconColor: 'text-violet-500',
                           title: 'Global Notifications',
                           desc: promoSettings.enabled ? `Active Promo: "${promoSettings.message.slice(0, 30)}..."` : 'Broadcast alerts to all platform users',
@@ -5740,7 +5756,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         {
                           id: 'categories',
                           icon: Tags,
-                          iconBg: 'bg-blue-50',
+                          iconBg: 'bg-blue-50', iconTone: 'blue',
                           iconColor: 'text-blue-500',
                           title: 'Categories & Tags',
                           desc: 'Manage course categories and labels',
@@ -5767,7 +5783,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           }}
                           className="flex items-start gap-4 p-5 bg-white border border-slate-200 rounded-2xl hover:border-orange-300 hover:shadow-md hover:-translate-y-0.5 transition-all duration-300 text-left group cursor-pointer"
                         >
-                          <div className={`w-12 h-12 ${item.iconBg} rounded-[0.85rem] flex items-center justify-center flex-shrink-0 transition-transform duration-300 group-hover:scale-110 group-hover:shadow-sm`}>
+                          <div aria-hidden="true" data-icon-tone={item.iconTone} className={`premium-card-icon w-12 h-12 ${item.iconBg} rounded-[0.85rem] flex items-center justify-center flex-shrink-0 transition-transform duration-300 group-hover:scale-110 group-hover:shadow-sm`}>
                             <item.icon className={`w-5 h-5 ${item.iconColor}`} strokeWidth={2} />
                           </div>
                           <div className="flex-1 min-w-0">
@@ -5814,7 +5830,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         {
                           id: 'security_roles',
                           icon: Shield,
-                          iconBg: 'bg-indigo-50',
+                          iconBg: 'bg-indigo-50', iconTone: 'indigo',
                           iconColor: 'text-indigo-500',
                           title: 'Security & Roles',
                           desc: 'Manage admin access and permissions',
@@ -5825,7 +5841,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         {
                           id: 'data_backup',
                           icon: CloudUpload,
-                          iconBg: 'bg-teal-50',
+                          iconBg: 'bg-teal-50', iconTone: 'teal',
                           iconColor: 'text-teal-500',
                           title: 'Data Backup',
                           desc: 'Automated cloud backup management',
@@ -5838,7 +5854,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         {
                           id: 'audit_logs',
                           icon: ShieldCheck,
-                          iconBg: 'bg-emerald-50',
+                          iconBg: 'bg-emerald-50', iconTone: 'emerald',
                           iconColor: 'text-emerald-500',
                           title: 'Audit Logs',
                           desc: 'View all admin actions and changes',
@@ -5867,7 +5883,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           }}
                           className="flex items-start gap-4 p-5 bg-white border border-slate-200 rounded-2xl hover:border-indigo-300 hover:shadow-md hover:-translate-y-0.5 transition-all duration-300 text-left group cursor-pointer"
                         >
-                          <div className={`w-12 h-12 ${item.iconBg} rounded-[0.85rem] flex items-center justify-center flex-shrink-0 transition-transform duration-300 group-hover:scale-110 group-hover:shadow-sm`}>
+                          <div aria-hidden="true" data-icon-tone={item.iconTone} className={`premium-card-icon w-12 h-12 ${item.iconBg} rounded-[0.85rem] flex items-center justify-center flex-shrink-0 transition-transform duration-300 group-hover:scale-110 group-hover:shadow-sm`}>
                             <item.icon className={`w-5 h-5 ${item.iconColor}`} strokeWidth={2} />
                           </div>
                           <div className="flex-1 min-w-0">
@@ -5961,13 +5977,22 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   }
                   return filteredList;
                 })();
-
-                // Pagination Calculations
-                const limitCount = 10;
-                const totalPages = Math.max(1, Math.ceil(displayTxList.length / limitCount));
-                const safeTxPage = Math.min(txPage, totalPages);
-                const startIndex = (safeTxPage - 1) * limitCount;
-                const paginatedList = displayTxList.slice(startIndex, startIndex + limitCount);
+                const students = new Map();
+                const courses = new Map();
+                for (const student of learnersList) {
+                  for (const id of [student.id, student.uid]) {
+                    if (id && !students.has(id)) students.set(id, student);
+                  }
+                }
+                for (const course of coursesList) {
+                  if (!courses.has(course.id)) courses.set(course.id, course);
+                }
+                const matches = !searchQuery.trim() ? displayTxList : displayTxList.filter(p => {
+                  const { studentName, studentEmail, courseName } = transactionDetails(p, students, courses);
+                  return matchesFields(searchQuery, studentName, studentEmail, courseName, p.status || 'Completed', p.id);
+                });
+                const result = tablePage(matches, txPage);
+                const { rows: paginatedList, start: startIndex } = result;
 
                 return (
                   <motion.div
@@ -5996,7 +6021,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           label: 'Total Revenue',
                           value: `₹${totalRevenue.toLocaleString()}`,
                           icon: DollarSign,
-                          iconBg: 'bg-orange-50 border-orange-100',
+                          iconBg: 'bg-orange-50 border-orange-100', iconTone: 'orange',
                           iconColor: 'text-orange-500',
                           activeBorder: 'border-orange-400 ring-2 ring-orange-100 shadow-md',
                           action: () => { setTxCardFilter(prev => prev === 'top_revenue' ? 'all' : 'top_revenue'); setTxPage(1); }
@@ -6006,7 +6031,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           label: 'Total Transactions',
                           value: filteredList.length,
                           icon: CreditCard,
-                          iconBg: 'bg-blue-50 border-blue-100',
+                          iconBg: 'bg-blue-50 border-blue-100', iconTone: 'blue',
                           iconColor: 'text-blue-500',
                           activeBorder: 'border-blue-400 ring-2 ring-blue-100 shadow-md',
                           action: () => { setTxStartDate(''); setTxEndDate(''); setTxCardFilter('all'); setTxPage(1); }
@@ -6016,7 +6041,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           label: 'Avg. Order Value',
                           value: filteredList.length > 0 ? `₹${avgOrder.toLocaleString()}` : '₹0',
                           icon: TrendingUp,
-                          iconBg: 'bg-emerald-50 border-emerald-100',
+                          iconBg: 'bg-emerald-50 border-emerald-100', iconTone: 'emerald',
                           iconColor: 'text-emerald-500',
                           activeBorder: 'border-emerald-400 ring-2 ring-emerald-100 shadow-md',
                           action: () => { setTxCardFilter(prev => prev === 'above_avg' ? 'all' : 'above_avg'); setTxPage(1); }
@@ -6032,7 +6057,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               isSelected ? card.activeBorder : 'border-slate-100 hover:border-orange-200'
                             }`}
                           >
-                            <div className={`w-12 h-12 rounded-xl flex items-center justify-center border ${card.iconBg}`}>
+                            <div aria-hidden="true" data-icon-tone={card.iconTone} className={`premium-card-icon w-12 h-12 rounded-xl flex items-center justify-center border ${card.iconBg}`}>
                               <card.icon className={`w-5 h-5 ${card.iconColor}`} />
                             </div>
                             <div>
@@ -6089,7 +6114,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         <h3 className="text-base font-black text-slate-800">Transaction History</h3>
                       </div>
                       <div className="overflow-x-auto">
-                        <table className="min-w-[700px] w-full">
+                        <table className="[&_td]:align-middle [&_td]:[overflow-wrap:anywhere] min-w-[700px] w-full">
                           <thead>
                             <tr className="bg-slate-50">
                               <th className="text-left text-[11px] font-black text-slate-400 uppercase tracking-wider px-6 py-3.5">#</th>
@@ -6101,14 +6126,16 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-50">
-                            {displayTxList.length === 0 ? (
+                            {!result.total ? (
                               <tr>
                                 <td colSpan={6} className="py-20 text-center">
                                   <div className="flex flex-col items-center gap-3">
                                     <div className="w-16 h-16 bg-slate-50 rounded-2xl flex items-center justify-center">
                                       <CreditCard className="w-7 h-7 text-slate-300" />
                                     </div>
-                                    <p className="text-slate-400 font-bold">No transactions found matching the filters.</p>
+                                    <p role="status" className="text-slate-400 font-bold">{purchaseLoad === 'loading' ? 'Loading transactions…' :
+                                      purchaseLoad === 'error' ? 'Could not load transactions. Check your connection and permissions.' :
+                                      'No transactions found matching the filters.'}</p>
                                   </div>
                                 </td>
                               </tr>
@@ -6117,16 +6144,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               const dateVal = p.createdAt || p.purchasedAt || p.timestamp;
                               const dateStr = dateVal ? (dateVal.seconds ? new Date(dateVal.seconds * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : new Date(dateVal).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })) : '—';
 
-                              // student info
-                              const studentId = p.userId || p.studentId || p.learnerId || p.uid;
-                              const matchedStudent = studentId ? learnersList.find(l => l.id === studentId || l.uid === studentId) : null;
-                              const studentName = p.studentName || p.userName || p.name || matchedStudent?.fullName || matchedStudent?.name || matchedStudent?.displayName || '—';
-                              const studentEmail = p.studentEmail || p.email || matchedStudent?.email || '';
-
-                              // course info
-                              const courseId = p.courseId || p.course_id;
-                              const matchedCourse = courseId ? coursesList.find(c => c.id === courseId) : null;
-                              const courseName = p.courseName || p.courseTitle || p.course_title || matchedCourse?.title || matchedCourse?.courseName || '—';
+                              const { studentName, studentEmail, courseName } = transactionDetails(p, students, courses);
 
                               return (
                                 <tr key={p.id} className="hover:bg-orange-50/20 transition-colors">
@@ -6156,34 +6174,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           </tbody>
                         </table>
                       </div>
-                      {displayTxList.length > limitCount && (
-                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-6 py-4 border-t border-slate-100 bg-white">
-                          <p className="text-xs font-bold text-slate-400">
-                            Showing {startIndex + 1}-{Math.min(startIndex + limitCount, displayTxList.length)} of {displayTxList.length}
-                          </p>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setTxPage(page => Math.max(1, page - 1))}
-                              disabled={safeTxPage === 1}
-                              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-black text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 transition-colors"
-                            >
-                              Previous
-                            </button>
-                            <span className="px-3 py-1.5 rounded-lg bg-orange-50 text-orange-600 text-xs font-black">
-                              {safeTxPage} / {totalPages}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setTxPage(page => Math.min(totalPages, page + 1))}
-                              disabled={safeTxPage === totalPages}
-                              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-black text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 transition-colors"
-                            >
-                              Next
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      <TablePager result={result} onPage={setTxPage} />
                     </div>
                   </motion.div>
                 );
@@ -6197,12 +6188,9 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   ? withdrawalsList
                   : withdrawalsList.filter(w => (w.status || 'pending') === withdrawalStatusFilter);
 
-                // Pagination Calculations
-                const limitCount = 10;
-                const totalPages = Math.max(1, Math.ceil(filteredWithdrawals.length / limitCount));
-                const safePage = Math.min(withdrawalPage, totalPages);
-                const startIndex = (safePage - 1) * limitCount;
-                const paginatedList = filteredWithdrawals.slice(startIndex, startIndex + limitCount);
+                const result = tablePage(filteredWithdrawals.filter(w =>
+                  matchesFields(searchQuery, w.trainerName, w.trainerEmail, w.status || 'pending', w.id)), withdrawalPage);
+                const paginatedList = result.rows;
 
                 return (
                   <motion.div
@@ -6256,7 +6244,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                     <div className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
                       <div className="overflow-x-auto">
-                        <table className="min-w-[750px] w-full">
+                        <table className="[&_td]:align-middle [&_td]:[overflow-wrap:anywhere] min-w-[750px] w-full">
                           <thead>
                             <tr className="bg-slate-50">
                               <th className="text-left text-[11px] font-black text-slate-400 uppercase tracking-wider px-6 py-3.5">Trainer</th>
@@ -6268,15 +6256,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-50">
-                            {filteredWithdrawals.length === 0 ? (
+                            {!result.total ? (
                               <tr>
                                 <td colSpan={6} className="py-20 text-center">
                                   <div className="flex flex-col items-center gap-3">
                                     <div className="w-16 h-16 bg-slate-50 rounded-2xl flex items-center justify-center">
                                       <ArrowDownLeft className="w-7 h-7 text-slate-300" />
                                     </div>
-                                    <p className="text-slate-400 font-bold">No withdrawal requests yet.</p>
-                                    <p className="text-slate-300 text-xs">When trainers request payouts, they'll appear here.</p>
+                                    <p role="status" className="text-slate-400 font-bold">{withdrawalLoad === 'loading' ? 'Loading withdrawals…' :
+                                      withdrawalLoad === 'error' ? 'Could not load withdrawals. Check your connection and permissions.' :
+                                      searchQuery.trim() || withdrawalStatusFilter !== 'all' ? 'No matching withdrawals. Clear the search or change the status.' :
+                                      'No withdrawal requests yet.'}</p>
                                   </div>
                                 </td>
                               </tr>
@@ -6366,34 +6356,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           </tbody>
                         </table>
                       </div>
-                      {filteredWithdrawals.length > limitCount && (
-                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-6 py-4 border-t border-slate-100 bg-white">
-                          <p className="text-xs font-bold text-slate-400">
-                            Showing {startIndex + 1}-{Math.min(startIndex + limitCount, filteredWithdrawals.length)} of {filteredWithdrawals.length}
-                          </p>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setWithdrawalPage(page => Math.max(1, page - 1))}
-                              disabled={safePage === 1}
-                              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-black text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 transition-colors"
-                            >
-                              Previous
-                            </button>
-                            <span className="px-3 py-1.5 rounded-lg bg-orange-50 text-orange-600 text-xs font-black">
-                              {safePage} / {totalPages}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setWithdrawalPage(page => Math.min(totalPages, page + 1))}
-                              disabled={safePage === totalPages}
-                              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-black text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 transition-colors"
-                            >
-                              Next
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      <TablePager result={result} onPage={setWithdrawalPage} />
                     </div>
                   </motion.div>
                 );
@@ -6463,11 +6426,9 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   return rows;
                 })();
 
-                const limitCount = 10;
-                const totalPages = Math.max(1, Math.ceil(filteredRows.length / limitCount));
-                const safePage = Math.min(walletPage, totalPages);
-                const startIndex = (safePage - 1) * limitCount;
-                const paginatedRows = filteredRows.slice(startIndex, startIndex + limitCount);
+                const result = tablePage(filteredRows.filter(({ trainer }) =>
+                  matchesFields(searchQuery, trainer.fullName, trainer.email, trainer.id)), walletPage);
+                const paginatedRows = result.rows;
 
                 return (
                   <motion.div
@@ -6489,19 +6450,19 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           key: 'earnings',
                           label: 'Total Trainer Earnings',
                           value: `₹${totalTrainerEarningsSum.toLocaleString()}`,
-                          icon: TrendingUp, bg: 'bg-orange-50', border: 'border-orange-100', activeBorder: 'border-orange-400 ring-2 ring-orange-100 shadow-md', iconColor: 'text-orange-500'
+                          icon: TrendingUp, bg: 'bg-orange-50', border: 'border-orange-100', activeBorder: 'border-orange-400 ring-2 ring-orange-100 shadow-md', iconColor: 'text-orange-500', iconTone: 'orange'
                         },
                         {
                           key: 'withdrawn',
                           label: 'Total Withdrawn',
                           value: `₹${totalWithdrawnSum.toLocaleString()}`,
-                          icon: ArrowDownLeft, bg: 'bg-blue-50', border: 'border-blue-100', activeBorder: 'border-blue-400 ring-2 ring-blue-100 shadow-md', iconColor: 'text-blue-500'
+                          icon: ArrowDownLeft, bg: 'bg-blue-50', border: 'border-blue-100', activeBorder: 'border-blue-400 ring-2 ring-blue-100 shadow-md', iconColor: 'text-blue-500', iconTone: 'blue'
                         },
                         {
                           key: 'available',
                           label: 'Total Available Balance',
                           value: `₹${totalAvailableSum.toLocaleString()}`,
-                          icon: Wallet, bg: 'bg-emerald-50', border: 'border-emerald-100', activeBorder: 'border-emerald-400 ring-2 ring-emerald-100 shadow-md', iconColor: 'text-emerald-500'
+                          icon: Wallet, bg: 'bg-emerald-50', border: 'border-emerald-100', activeBorder: 'border-emerald-400 ring-2 ring-emerald-100 shadow-md', iconColor: 'text-emerald-500', iconTone: 'emerald'
                         },
                       ].map((card) => {
                         const isSelected = walletCardFilter === card.key;
@@ -6517,7 +6478,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               isSelected ? card.activeBorder : `${card.border} hover:border-orange-200`
                             }`}
                           >
-                            <div className={`w-12 h-12 rounded-xl flex items-center justify-center ${card.bg} border ${card.border}`}>
+                            <div aria-hidden="true" data-icon-tone={card.iconTone} className={`premium-card-icon w-12 h-12 rounded-xl flex items-center justify-center ${card.bg} border ${card.border}`}>
                               <card.icon className={`w-5 h-5 ${card.iconColor}`} />
                             </div>
                             <div>
@@ -6544,7 +6505,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         )}
                       </div>
                       <div className="overflow-x-auto">
-                        <table className="min-w-[700px] w-full">
+                        <table className="[&_td]:align-middle [&_td]:[overflow-wrap:anywhere] min-w-[700px] w-full">
                           <thead>
                             <tr className="bg-slate-50">
                               <th className="text-left text-[11px] font-black text-slate-400 uppercase tracking-wider px-6 py-3.5">Trainer</th>
@@ -6556,15 +6517,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-50">
-                            {filteredRows.length === 0 ? (
+                            {!result.total ? (
                               <tr>
                                 <td colSpan={6} className="py-20 text-center">
                                   <div className="flex flex-col items-center gap-3">
                                     <div className="w-16 h-16 bg-slate-50 rounded-2xl flex items-center justify-center">
                                       <Wallet className="w-7 h-7 text-slate-300" />
                                     </div>
-                                    <p className="text-slate-400 font-bold">No trainer wallets found.</p>
-                                    <p className="text-slate-300 text-xs">Wallets are created when trainers receive earnings.</p>
+                                    <p role="status" className="text-slate-400 font-bold">{[walletLoad, userLoad].includes('error') ? 'Could not load trainer wallets. Check your connection and permissions.' :
+                                      [walletLoad, userLoad].includes('loading') ? 'Loading trainer wallets…' :
+                                      searchQuery.trim() || walletCardFilter !== 'all' ? 'No matching wallets. Clear the search or change the filter.' :
+                                      'No trainer wallets found.'}</p>
                                   </div>
                                 </td>
                               </tr>
@@ -6625,34 +6588,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                           </tbody>
                         </table>
                       </div>
-                      {filteredRows.length > limitCount && (
-                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-6 py-4 border-t border-slate-100 bg-white">
-                          <p className="text-xs font-bold text-slate-400">
-                            Showing {startIndex + 1}-{Math.min(startIndex + limitCount, filteredRows.length)} of {filteredRows.length}
-                          </p>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setWalletPage(page => Math.max(1, page - 1))}
-                              disabled={safePage === 1}
-                              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-black text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 transition-colors"
-                            >
-                              Previous
-                            </button>
-                            <span className="px-3 py-1.5 rounded-lg bg-orange-50 text-orange-600 text-xs font-black">
-                              {safePage} / {totalPages}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setWalletPage(page => Math.min(totalPages, page + 1))}
-                              disabled={safePage === totalPages}
-                              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-black text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 transition-colors"
-                            >
-                              Next
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      <TablePager result={result} onPage={setWalletPage} />
                     </div>
                   </motion.div>
                 );
@@ -7169,8 +7105,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 : 'border-slate-200/80 bg-white hover:border-slate-300'
                             }`}
                           >
-                            <div className="w-10 h-10 rounded-2xl bg-orange-100/90 text-orange-500 flex items-center justify-center mb-4">
-                              <Video className="w-5 h-5 fill-orange-500/20" />
+                            <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-2xl bg-orange-100/90 text-orange-500 flex items-center justify-center mb-4">
+                              <Video className="w-5 h-5" />
                             </div>
                             <div className="text-3xl font-black text-slate-900 tracking-tight">{totalSessions}</div>
                             <div className="text-xs font-bold text-slate-500 mt-1">Total Sessions</div>
@@ -7186,7 +7122,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             }`}
                           >
                             <div className="flex items-center justify-between mb-4">
-                              <div className="w-10 h-10 rounded-2xl bg-rose-50 text-rose-500 flex items-center justify-center">
+                              <div aria-hidden="true" data-icon-tone="rose" className="premium-card-icon w-10 h-10 rounded-2xl bg-rose-50 text-rose-500 flex items-center justify-center">
                                 <Radio className="w-5 h-5" />
                               </div>
                               <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
@@ -7204,7 +7140,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 : 'border-slate-200/80 bg-white hover:border-slate-300'
                             }`}
                           >
-                            <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-500 flex items-center justify-center mb-4">
+                            <div aria-hidden="true" data-icon-tone="blue" className="premium-card-icon w-10 h-10 rounded-2xl bg-blue-50 text-blue-500 flex items-center justify-center mb-4">
                               <Calendar className="w-5 h-5" />
                             </div>
                             <div className="text-3xl font-black text-slate-900 tracking-tight">{upcomingCount}</div>
@@ -7227,7 +7163,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 : 'border-slate-200/80 bg-white hover:border-slate-300'
                             }`}
                           >
-                            <div className="w-10 h-10 rounded-2xl bg-purple-100/90 text-purple-600 flex items-center justify-center mb-4">
+                            <div aria-hidden="true" data-icon-tone="violet" className="premium-card-icon w-10 h-10 rounded-2xl bg-purple-100/90 text-purple-600 flex items-center justify-center mb-4">
                               <UserCheck className="w-5 h-5" />
                             </div>
                             <div className="text-3xl font-black text-slate-900 tracking-tight">{trainerSessionsCount}</div>
@@ -7630,7 +7566,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       >
                         <ArrowLeft className="w-5 h-5" />
                       </button>
-                      <div className="w-10 h-10 rounded-2xl bg-orange-50 border border-orange-100 text-orange-500 flex items-center justify-center font-bold shrink-0">
+                      <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-2xl bg-orange-50 border border-orange-100 text-orange-500 flex items-center justify-center font-bold shrink-0">
                         <Award className="w-5 h-5 text-orange-500" />
                       </div>
                       <div>
@@ -8005,7 +7941,8 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                   {/* ── View A: Student Career Details ── */}
                   {selectedCareerStudentId ? (() => {
                     const student = careerStudentsList.find(s => s.id === selectedCareerStudentId);
-                    if (careerLoad === 'loading') return <p>Loading application…</p>;
+                    if (careerLoad === 'loading') return <p role="status">Loading application…</p>;
+                    if (careerLoad === 'error') return <p role="alert">Unable to load this application. <button className="font-bold underline" onClick={() => setCareerRetry(n => n + 1)}>Retry</button> · <button onClick={() => setSelectedCareerStudentId(null)}>Back to applications</button></p>;
                     if (!student) return <button onClick={() => setSelectedCareerStudentId(null)}>Application unavailable. Back to applications</button>;
                     const notes = [...(careerSessionNotes[currentNoteKey] || []), ...student.notepadUpdates];
                     return (
@@ -8038,7 +7975,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                         ? 'bg-rose-50 text-rose-600 border border-rose-100'
                                         : 'bg-amber-50 text-amber-600 border border-amber-100')
                                   }`}>
-                                    {student.status || 'Verified'}
+                                    {student.resubmitted ? 'Resubmitted · Pending' : student.status}
                                   </span>
                                 </div>
                                 <p className="text-xs text-slate-400 font-bold mt-0.5">
@@ -8091,9 +8028,10 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               </div>
                               {student.appliedCompany && (
                                 <p className="text-xs text-slate-500 font-bold pl-7 mt-0.5">
-                                  Target Company: <span className="text-slate-800">{student.appliedCompany}</span> • Role: <span className="text-slate-800">{student.appliedJobTitle}</span>
+                                  Target Company: <span className="text-slate-800">{student.appliedCompany}</span> • Role: <span className="text-slate-800">{student.appliedJobTitle || '—'}</span>
                                 </p>
                               )}
+                              {student.placementStatus && <p className="mt-2 text-sm text-slate-600">Placement status: <strong>{student.placementStatus}</strong></p>}
                               {student.qualification && (
                                 <p className="text-xs text-slate-500 font-bold pl-7 mt-0.5">
                                   Qualification: <span className="text-slate-800">{student.qualification} {student.percentage ? `(${student.percentage}%)` : ''}</span> • Experience: <span className="text-slate-800">{student.experience || 'Fresher'}</span>
@@ -8125,24 +8063,17 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                       </h5>
                                       <p className="text-xs text-slate-500 font-medium">
                                         Review status: <span className={student.resume?.status === 'Verified' ? 'text-emerald-600 font-black' : 'text-amber-600 font-black'}>
-                                          {student.resume?.status || 'Verified'}
+                                          {student.resume.status}
                                         </span>
                                       </p>
                                     </div>
                                   </div>
                                   <ResumeViewer key={student.id + student.resume.fileUrl} resume={student.resume} />
                                   </div>
-                                  {student.feedback && <p className="mt-3 whitespace-pre-wrap text-sm text-slate-600">Admin feedback: {student.feedback}</p>}
+                                  <p role="status" className="mt-3 text-sm text-slate-600">{reviewHint(student)}</p>
+                                  {student.feedback && <p className="mt-3 whitespace-pre-wrap text-sm text-slate-600"><strong>{student.resubmitted ? 'Previous feedback' : 'Admin feedback'}</strong> · {student.feedback}</p>}
 
                                 <div className="grid grid-cols-1 @md:grid-cols-2 gap-2 [&>button]:px-2 [&>button]:py-2.5 [&>button]:rounded-xl [&>button]:font-bold [&>button]:text-xs [&>button:disabled]:cursor-default">
-                                  <button
-                                    disabled={!student.resume.fileUrl || student.status === 'Verified'}
-                                    onClick={() => handleVerifyCareerResume(student)}
-                                    className="flex items-center justify-center gap-2 py-3.5 px-6 bg-[#22c55e] hover:bg-green-600 active:scale-98 text-white rounded-2xl font-black text-sm shadow-md shadow-green-500/20 transition-all cursor-pointer"
-                                  >
-                                    <CheckCircle className="w-5 h-5 stroke-[2.5]" />
-                                    <span>{student.status === 'Verified' ? 'Already Verified' : 'Verify Resume'}</span>
-                                  </button>
                                   <ResumeChangeRequest key={student.id} student={student} />
                                 </div>
                               </div>
@@ -8153,6 +8084,13 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               <h4 className="text-base font-bold text-slate-900 tracking-tight">Career updates</h4>
                               <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 @2xl:p-5 space-y-4">
                                 <div className="bg-slate-50/80 rounded-2xl p-4 border border-slate-200/90 focus-within:bg-white focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-100 transition-all">
+                                  <label className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-800">
+                                    Update type
+                                    <select className="rounded-xl border border-slate-200 bg-white px-3 py-2" value={noteKind}
+                                      onChange={event => setNoteKind(event.target.value)}>
+                                      {['General', 'Interview', 'Follow-up', 'Placement'].map(kind => <option key={kind}>{kind}</option>)}
+                                    </select>
+                                  </label>
                                   <textarea
                                     rows={3}
                                     aria-label="Career update"
@@ -8164,19 +8102,19 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                 </div>
 
                                 <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <p className="text-xs text-slate-500">New notes stay here until you reload or sign out.</p>
+                                  <p className="text-xs text-slate-500">Private session notes disappear on reload or sign-out. Use Messages to contact the student.</p>
                                   <button disabled={!careerNotepadInput.trim()}
                                     onClick={() => handleSaveCareerNotepadUpdate()}
                                     className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 active:scale-98 text-white rounded-xl font-bold text-sm shadow-sm shadow-orange-500/25 transition-all cursor-pointer"
                                   >
                                     <Save className="w-4 h-4" />
-                                    <span>Save Update</span>
+                                    <span>Add session note</span>
                                   </button>
                                 </div>
 
                                 {/* Saved Career Updates Sub-section */}
                                 <div className="pt-3 border-t border-slate-100 space-y-3">
-                                  <h5 className="text-sm font-black text-slate-900">Saved Career Updates</h5>
+                                  <h5 className="text-sm font-black text-slate-900">Career updates</h5>
                                   {notes.length === 0 ? (
                                     <p className="text-xs text-slate-400 font-medium italic">No updates recorded yet.</p>
                                   ) : (
@@ -8187,7 +8125,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                             <span className="text-orange-600 font-black">{u.date}</span>
                                             <span className="text-slate-400">{u.author}</span>
                                           </div>
-                                          <p className="text-xs font-bold text-slate-800 pt-0.5">{u.note}</p>
+                                          <p className="whitespace-pre-wrap text-xs font-bold text-slate-800 pt-0.5">{u.kind && <strong>{u.kind} · </strong>}{u.note}</p>
                                         </div>
                                       ))}
                                     </div>
@@ -8198,7 +8136,9 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                           </div>
                           <div className="contents">
-                            <CareerMessages key={student.studentId} studentId={student.studentId} user={user} />
+                            {student.id === student.studentId
+                              ? <CareerMessages key={student.id} studentId={student.id} user={user} />
+                              : <p role="alert" className="text-sm text-red-700">Messages unavailable. Check the student ID linked to this application.</p>}
                             {/* Email history */}
                             <div className="min-w-0 space-y-3 pb-16 @4xl:pb-0">
                               <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
@@ -8220,7 +8160,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                       <div className="flex items-center justify-between">
                                         <span className="text-xs font-black text-slate-500">{em.date}</span>
                                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-600 border border-emerald-100">
-                                          {em.status || 'Status: SENT'}
+                                          {em.status || 'Status unavailable'}
                                         </span>
                                       </div>
                                       <h6 className="text-sm font-black text-slate-900">{em.subject}</h6>
@@ -8242,7 +8182,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       {/* Header Card */}
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 sm:p-6 rounded-3xl border border-slate-200/90 shadow-sm">
                         <div className="flex items-center gap-3.5">
-                          <div className="w-11 h-11 rounded-2xl bg-orange-50 border border-orange-100 text-orange-500 flex items-center justify-center font-bold shrink-0 shadow-inner">
+                          <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-11 h-11 rounded-2xl bg-orange-50 border border-orange-100 text-orange-500 flex items-center justify-center font-bold shrink-0 shadow-inner">
                             <Building2 className="w-5 h-5 text-orange-500" />
                           </div>
                           <div>
@@ -8478,7 +8418,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       {/* Top Header with Corner Add Company Button (Website Orange Theme) */}
                       <div className="flex flex-col @4xl:flex-row @4xl:items-center justify-between gap-4 bg-white p-5 sm:p-6 rounded-3xl border border-slate-200/90 shadow-sm">
                         <div className="flex items-center gap-3.5">
-                          <div className="w-12 h-12 rounded-2xl bg-orange-50 border border-orange-100 text-orange-500 flex items-center justify-center font-bold shrink-0 shadow-inner">
+                          <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-12 h-12 rounded-2xl bg-orange-50 border border-orange-100 text-orange-500 flex items-center justify-center font-bold shrink-0 shadow-inner">
                             <GraduationCap className="w-6 h-6 text-orange-500" />
                           </div>
                           <div>
@@ -8507,46 +8447,50 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         </div>
                       </div>
 
-                      {/* Filter Tabs */}
+                      <div className="lg:hidden">
+                        <TableSearch label="Search applications or companies" value={searchQuery} onChange={setSearchQuery} />
+                      </div>
                       <div className="flex flex-wrap items-center gap-2 overflow-x-auto pb-1">
                         {careerTabs.map(tab => (
                           <button
                             key={tab}
-                            onClick={() => setCareerFilterTab(tab)}
+                            aria-pressed={careerFilterTab === tab} onClick={() => { setCareerFilterTab(tab); setCareerPosition({}); }}
                             className={`px-4 py-2 rounded-2xl text-xs font-black transition-all cursor-pointer whitespace-nowrap ${
                               careerFilterTab === tab
                                 ? 'bg-orange-500 text-white shadow-md shadow-orange-500/25'
                                 : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'
                             }`}
                           >
-                            {tab} Applications ({careerStudentsList.filter(s => matchesCareerTab(s, tab)).length})
+                            {tab} {careerLoad === 'ready' && '(' + careerResults.filter(s => matchesCareerTab(s, tab)).length + ')'}
                           </button>
                         ))}
                       </div>
 
                       {/* Applications List */}
                       {(() => {
-                        if (careerLoad === 'loading') return <p>Loading applications…</p>;
-                        if (careerLoad === 'error') return <p role="alert">Unable to load career applications. Check Firestore access and reopen this page.</p>;
-                        const filtered = careerStudentsList.filter(s => matchesCareerTab(s, careerFilterTab, searchQuery));
+                        if (careerLoad === 'loading') return <p role="status">Loading applications…</p>;
+                        if (careerLoad === 'error') return <p role="alert">Unable to load applications. Check your connection and access. <button className="font-bold underline" onClick={() => setCareerRetry(n => n + 1)}>Retry</button></p>;
+                        const filtered = careerResults.filter(s => matchesCareerTab(s, careerFilterTab));
+                        const result = tablePage(filtered, careerPosition.query === searchQuery ? careerPosition.page : 1);
 
                         if (filtered.length === 0) {
                           return (
                             <div className="bg-white rounded-3xl border border-slate-200 p-12 text-center">
                               <GraduationCap className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-                              <p className="text-slate-500 font-bold">No student applications found</p>
-                              <p className="text-slate-400 text-xs mt-1">Learners who complete courses or submit job applications will appear here automatically.</p>
+                              <p role="status" className="text-slate-500 font-bold">{careerStudentsList.length ? 'No matching applications' : 'No student applications yet'}</p>
+                              {(searchQuery || careerFilterTab !== 'All') && <button type="button" className="mt-2 font-bold text-orange-600"
+                                onClick={() => { setSearchQuery(''); setCareerFilterTab('All'); setCareerPosition({}); }}>Clear filters</button>}
                             </div>
                           );
                         }
 
                         return (
-                          <div className="grid grid-cols-1 @4xl:grid-cols-2 gap-5">
-                            {filtered.map(student => (
+                          <><div className="grid grid-cols-1 @4xl:grid-cols-2 gap-5">
+                            {result.rows.map(student => (
                               <div
                                 key={student.id}
                                 onClick={e => openCareerStudent(e, student.id)}
-                                className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 space-y-4 hover:shadow-xl hover:border-orange-400 transition-all cursor-pointer relative overflow-hidden group"
+                                className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-4 sm:p-6 space-y-4 hover:shadow-xl hover:border-orange-400 transition-all cursor-pointer relative overflow-hidden group"
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-3">
                                   <div className="flex items-center gap-3.5">
@@ -8566,7 +8510,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                         ? 'bg-rose-50 text-rose-600 border border-rose-100'
                                         : 'bg-amber-50 text-amber-600 border border-amber-100')
                                   }`}>
-                                    {student.status}
+                                    {student.resubmitted ? 'Resubmitted · Pending' : student.status}
                                   </span>
                                 </div>
 
@@ -8583,6 +8527,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                   </div>
                                   <p className="text-[11px] text-slate-500 font-medium pl-5">
                                     Submitted: {student.submittedOn} • Resume: {student.resume?.fileName}
+                                    {!student.resume.fileUrl && <strong> · Resume unavailable</strong>}
                                   </p>
                                   {student.appliedCompany && (
                                     <div className="flex items-center gap-2 pl-5 pt-1 text-[11px] text-slate-600 font-bold">
@@ -8592,13 +8537,14 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                                     </div>
                                   )}
                                 </div>
+                                {student.placementStatus && <p className="text-sm text-slate-600">Placement status: {student.placementStatus}</p>}
 
                                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                                   <div className="text-xs font-bold text-slate-500">
                                     {student.email}
                                   </div>
                                   <button
-                                    onClick={e => openCareerStudent(e, student.id)}
+                                    aria-label={`View career details for ${student.studentName}`} onClick={e => openCareerStudent(e, student.id)}
                                     className="flex items-center gap-1.5 px-4 py-2 bg-slate-900 group-hover:bg-orange-500 hover:bg-orange-600 active:scale-95 text-white rounded-xl text-xs font-black transition-all cursor-pointer shadow-sm"
                                   >
                                     <span>View Career Details</span>
@@ -8608,6 +8554,10 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                               </div>
                             ))}
                           </div>
+                          <TablePager result={result} onPage={page => {
+                              setCareerPosition({ page, query: searchQuery });
+                              document.querySelector('main')?.scrollTo({ top: 0 });
+                            }} /></>
                         );
                       })()}
                     </div>
@@ -10124,7 +10074,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       {/* Section 1: Webinar Information */}
                       <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-3.5">
                         <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-xl bg-orange-100 text-orange-500 flex items-center justify-center font-bold">
+                          <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-9 h-9 rounded-xl bg-orange-100 text-orange-500 flex items-center justify-center font-bold">
                             <Info className="w-4 h-4" />
                           </div>
                           <div>
@@ -10173,7 +10123,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       {/* Section 2: Speaker Information */}
                       <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-3.5">
                         <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-xl bg-orange-100 text-orange-500 flex items-center justify-center font-bold">
+                          <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-9 h-9 rounded-xl bg-orange-100 text-orange-500 flex items-center justify-center font-bold">
                             <UserCheck className="w-4 h-4" />
                           </div>
                           <div>
@@ -10255,7 +10205,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       {/* Section 3: Pricing & Capacity */}
                       <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-4">
                         <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-xl bg-orange-100 text-orange-500 flex items-center justify-center font-bold">
+                          <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-9 h-9 rounded-xl bg-orange-100 text-orange-500 flex items-center justify-center font-bold">
                             <Tag className="w-4 h-4" />
                           </div>
                           <div>
@@ -10321,7 +10271,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       {/* Section 1: Date & Time Schedule */}
                       <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-3.5">
                         <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-2xl bg-orange-100/80 text-orange-500 flex items-center justify-center font-bold">
+                          <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-2xl bg-orange-100/80 text-orange-500 flex items-center justify-center font-bold">
                             <Calendar className="w-5 h-5" />
                           </div>
                           <div>
@@ -10338,7 +10288,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                             title="Click to open interactive calendar"
                           >
                             <div className="flex items-center gap-3.5 flex-1 min-w-0">
-                              <div className="w-11 h-11 rounded-2xl bg-orange-100/70 text-orange-500 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                              <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-11 h-11 rounded-2xl bg-orange-100/70 text-orange-500 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
                                 <Calendar className="w-5 h-5" />
                               </div>
                               <div className="flex-1 min-w-0">
@@ -10395,7 +10345,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       {/* Section 2: Streaming Platform & Links */}
                       <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-3.5">
                         <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-2xl bg-orange-100/80 text-orange-500 flex items-center justify-center font-bold">
+                          <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-2xl bg-orange-100/80 text-orange-500 flex items-center justify-center font-bold">
                             <Video className="w-5 h-5" />
                           </div>
                           <div>
@@ -10476,7 +10426,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       {/* Section 3: Live Room Controls */}
                       <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-4">
                         <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-2xl bg-orange-100/80 text-orange-500 flex items-center justify-center font-bold">
+                          <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-2xl bg-orange-100/80 text-orange-500 flex items-center justify-center font-bold">
                             <SlidersHorizontal className="w-5 h-5" />
                           </div>
                           <div>
@@ -10529,7 +10479,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       <div className="grid grid-cols-2 gap-3 pt-2">
                         <button
                           type="button"
-                          onClick={handleSaveDraft}
+                          disabled={savingForm === 'webinar'} onClick={handleSaveDraft}
                           className="w-full py-3.5 px-4 rounded-full border-2 border-slate-900 bg-white hover:bg-slate-50 active:scale-95 text-orange-600 font-black text-sm flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
                         >
                           <FileText className="w-4 h-4 text-orange-500" />
@@ -10538,11 +10488,11 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                         <button
                           type="button"
-                          onClick={(e) => handleAddWebinar(e, false)}
+                          disabled={savingForm === 'webinar'} onClick={(e) => handleAddWebinar(e, false)}
                           className="w-full py-3.5 px-4 rounded-full bg-gradient-to-r from-orange-500 to-orange-400 hover:from-orange-600 hover:to-orange-500 active:scale-95 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-orange-500/25 transition-all cursor-pointer"
                         >
                           <Rocket className="w-4 h-4 stroke-[2.5]" />
-                          <span>Publish Webinar</span>
+                          <span>{savingForm === 'webinar' ? 'Saving…' : 'Publish Webinar'}</span>
                         </button>
                       </div>
                     </div>
@@ -10563,7 +10513,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                         <div className="flex items-center gap-2 sm:gap-3">
                           <button
                             type="button"
-                            onClick={(e) => handleAddWebinar(e, true)}
+                            disabled={savingForm === 'webinar'} onClick={(e) => handleAddWebinar(e, true)}
                             className="border-2 border-orange-400 bg-white hover:bg-orange-50 active:scale-95 text-orange-600 rounded-2xl px-4 sm:px-5 py-3 text-xs sm:text-sm font-black flex items-center gap-2 transition-all cursor-pointer shadow-sm"
                             title="Publish immediately with current values"
                           >
@@ -10594,7 +10544,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
 
                         <button
                           type="button"
-                          onClick={(e) => handleAddWebinar(e, false)}
+                          disabled={savingForm === 'webinar'} onClick={(e) => handleAddWebinar(e, false)}
                           className="bg-gradient-to-r from-orange-500 to-orange-400 hover:from-orange-600 hover:to-orange-500 active:scale-95 text-white rounded-full px-6 sm:px-7 py-3 text-xs sm:text-sm font-black flex items-center gap-2 shadow-lg shadow-orange-500/25 transition-all cursor-pointer"
                         >
                           <Rocket className="w-4 h-4 stroke-[2.5]" />
@@ -10621,7 +10571,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
               >
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-xl bg-orange-100 text-orange-500 flex items-center justify-center font-bold">
+                    <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-8 h-8 rounded-xl bg-orange-100 text-orange-500 flex items-center justify-center font-bold">
                       <Calendar className="w-4 h-4" />
                     </div>
                     <h4 className="text-sm font-black text-slate-900">Select Webinar Date</h4>
@@ -10751,7 +10701,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
               >
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                   <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-orange-100 text-orange-500 flex items-center justify-center font-bold">
+                    <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-8 h-8 rounded-xl bg-orange-100 text-orange-500 flex items-center justify-center font-bold">
                       <Clock className="w-4 h-4" />
                     </div>
                     <h4 className="text-sm font-black text-slate-900">
@@ -10972,7 +10922,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                 {/* Header */}
                 <div className="flex items-center justify-between pb-4 border-b border-slate-100">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-500 flex items-center justify-center font-bold">
+                    <div aria-hidden="true" data-icon-tone="blue" className="premium-card-icon w-10 h-10 rounded-2xl bg-blue-50 text-blue-500 flex items-center justify-center font-bold">
                       <Users className="w-5 h-5" />
                     </div>
                     <div>
@@ -11068,7 +11018,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                 {/* Header */}
                 <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-500 flex items-center justify-center font-bold">
+                    <div aria-hidden="true" data-icon-tone="emerald" className="premium-card-icon w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-500 flex items-center justify-center font-bold">
                       <BarChart2 className="w-5 h-5" />
                     </div>
                     <div>
@@ -11168,7 +11118,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                 {/* Modal Header */}
                 <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-2xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center font-bold">
+                    <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-2xl bg-orange-50 border border-orange-100 text-orange-600 flex items-center justify-center font-bold">
                       <Award className="w-5 h-5 text-orange-600" />
                     </div>
                     <h3 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
@@ -11366,10 +11316,10 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       Cancel
                     </button>
                     <button
-                      type="submit"
+                      type="submit" disabled={savingForm === "plan"}
                       className="flex-1 py-3 px-6 bg-gradient-to-r from-orange-500 to-red-500 hover:from-orange-600 hover:to-red-600 active:scale-95 text-white rounded-full font-black text-sm shadow-lg shadow-orange-500/25 transition-all cursor-pointer text-center"
                     >
-                      {editingPlanId ? 'Update Plan' : 'Save Plan'}
+                      {savingForm === "plan" ? "Saving…" : editingPlanId ? 'Update Plan' : 'Save Plan'}
                     </button>
                   </div>
                 </form>
@@ -11391,7 +11341,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                 {/* Modal Header */}
                 <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-2xl bg-purple-50 border border-purple-100 text-purple-600 flex items-center justify-center font-bold">
+                    <div aria-hidden="true" data-icon-tone="violet" className="premium-card-icon w-10 h-10 rounded-2xl bg-purple-50 border border-purple-100 text-purple-600 flex items-center justify-center font-bold">
                       <Gift className="w-5 h-5 text-purple-600" />
                     </div>
                     <div>
@@ -11582,7 +11532,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
               >
                 <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-2xl bg-orange-50 border border-orange-100 text-orange-500 flex items-center justify-center font-bold">
+                    <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-10 h-10 rounded-2xl bg-orange-50 border border-orange-100 text-orange-500 flex items-center justify-center font-bold">
                       <Mail className="w-5 h-5 text-orange-500" />
                     </div>
                     <div>
@@ -11661,7 +11611,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                 {/* ── Top Header (Website Orange & Clean White Theme) ── */}
                 <div className="bg-white p-6 sm:p-7 flex items-center justify-between shrink-0 border-b border-slate-100">
                   <div className="flex items-center gap-3.5">
-                    <div className="w-12 h-12 rounded-2xl bg-orange-50 border border-orange-100 flex items-center justify-center text-orange-500 shrink-0 shadow-inner">
+                    <div aria-hidden="true" data-icon-tone="orange" className="premium-card-icon w-12 h-12 rounded-2xl bg-orange-50 border border-orange-100 flex items-center justify-center text-orange-500 shrink-0 shadow-inner">
                       <Building2 className="w-6 h-6 text-orange-500" />
                     </div>
                     <div>
@@ -12030,10 +11980,10 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                       Cancel
                     </button>
                     <button
-                      type="submit"
+                      type="submit" disabled={savingForm === "guidance"}
                       className="px-6 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-sm font-bold rounded-xl shadow-md shadow-orange-100 cursor-pointer"
                     >
-                      Save Resource
+                      {savingForm === "guidance" ? "Saving…" : 'Save Resource'}
                     </button>
                   </div>
                 </form>
@@ -12372,7 +12322,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
               >
                 <div className="flex justify-between items-center pb-3 border-b border-slate-100 shrink-0">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-500 flex items-center justify-center">
+                    <div aria-hidden="true" data-icon-tone="indigo" className="premium-card-icon w-10 h-10 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-500 flex items-center justify-center">
                       <Shield className="w-5 h-5" />
                     </div>
                     <div>
@@ -12615,7 +12565,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
                 >
                   <div className="flex justify-between items-center pb-3 border-b border-slate-100 shrink-0">
                     <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-2xl bg-emerald-50 border border-emerald-100 text-emerald-500 flex items-center justify-center">
+                      <div aria-hidden="true" data-icon-tone="emerald" className="premium-card-icon w-10 h-10 rounded-2xl bg-emerald-50 border border-emerald-100 text-emerald-500 flex items-center justify-center">
                         <ShieldCheck className="w-5 h-5" />
                       </div>
                       <div>
@@ -12758,7 +12708,7 @@ export default function SuperAdminDashboard({ user, onLogout, onPreviewCompany, 
               >
                 <div className="flex justify-between items-center pb-3 border-b border-slate-100">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-2xl bg-red-50 border border-red-100 text-red-500 flex items-center justify-center">
+                    <div aria-hidden="true" data-icon-tone="rose" className="premium-card-icon w-10 h-10 rounded-2xl bg-red-50 border border-red-100 text-red-500 flex items-center justify-center">
                       <Trash2 className="w-5 h-5" />
                     </div>
                     <h3 className="text-lg font-black text-slate-900">Clear Cache &amp; Reset</h3>
